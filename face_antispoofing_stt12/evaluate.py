@@ -262,7 +262,7 @@ def compare_models(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate Face Anti-Spoofing Model")
-    parser.add_argument("--checkpoint", type=str, default="checkpoints/best_fusion_model.pth", help="Path to checkpoint file")
+    parser.add_argument("--checkpoint", type=str, default=None, help="Path to checkpoint file")
     parser.add_argument("--config", type=str, default="configs/config.yaml", help="Path to config file")
     parser.add_argument("--model", type=str, default="fusion", choices=["fusion", "baseline"], help="Model architecture")
     parser.add_argument("--split", type=str, default="test", choices=["train", "val", "test"], help="Dataset split to evaluate")
@@ -271,11 +271,16 @@ if __name__ == "__main__":
     parser.add_argument("--baseline-ckpt", type=str, default="checkpoints/best_baseline_model.pth", help="Path to baseline checkpoint")
     args = parser.parse_args()
 
+    # Determine default checkpoint path based on model type if not explicitly set
+    ckpt_path = args.checkpoint
+    if ckpt_path is None:
+        ckpt_path = f"checkpoints/best_{args.model}_model.pth"
+
     if args.compare:
-        compare_models(baseline_ckpt=args.baseline_ckpt, fusion_ckpt=args.checkpoint, config_path=args.config)
+        compare_models(baseline_ckpt=args.baseline_ckpt, fusion_ckpt=ckpt_path, config_path=args.config)
     else:
         run_evaluation(
-            checkpoint_path=args.checkpoint,
+            checkpoint_path=ckpt_path,
             config_path=args.config,
             model_type=args.model,
             split=args.split,

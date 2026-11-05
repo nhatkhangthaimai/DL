@@ -1,7 +1,7 @@
 # ==============================================================================
 # Face Anti-Spoofing Detection Configuration (STT: 12)
 # MSU Mobile Face Spoofing Database (MSU-MFSD)
-# ResNet34 + Texture (LBP) Feature Fusion Architecture
+# ResNet34 Baseline & ResNet34 + Texture (LBP) Feature Fusion Architecture
 # ==============================================================================
 
 project:
@@ -16,8 +16,16 @@ paths:
   checkpoints_dir: "checkpoints"
   results_dir: "results"
   logs_dir: "logs"
-  best_model_path: "checkpoints/best_model.pth"
+  best_model_path: "checkpoints/best_fusion_model.pth"
+  fusion_model_path: "checkpoints/best_fusion_model.pth"
   baseline_model_path: "checkpoints/best_baseline_model.pth"
+
+detector:
+  backend: "mediapipe" # "mediapipe" (recommended) or "haar"
+  min_confidence: 0.60 # Reject low-confidence detections
+  min_face_size: 70    # Minimum face width/height in pixels
+  smooth_boxes: true   # Temporal EMA bounding box smoothing
+  attendance_mode: true # Focus on primary central face for single-person attendance
 
 dataset:
   image_size: 224
@@ -60,7 +68,12 @@ training:
   num_workers: 0 # Recommended 0 for Windows multiprocessing safety
 
 inference:
-  threshold: 0.5 # >= 0.5 is SPOOF, < 0.5 is LIVE
-  smooth_window: 5 # Moving average filter across last N frames to eliminate jitter
+  threshold: 0.50 # Nominal binary threshold
+  threshold_live: 0.38 # Prob(Spoof) <= 0.38 is classified as LIVE (Live Prob >= 62%)
+  threshold_spoof: 0.55 # Prob(Spoof) >= 0.55 is classified as SPOOF
+  # Zone between 0.38 and 0.55 is UNKNOWN / VERIFYING uncertainty band
+  smooth_window: 7 # Moving window filter for temporal stability
+  confirm_frames: 4 # Number of consecutive frames needed to confirm a decision
+  hysteresis_frames: 4 # Number of consecutive counter-frames required to switch states
   webcam_id: 0
-  min_face_size: 60
+  min_face_size: 70

@@ -1,0 +1,6 @@
+[2026-11-05 19:13:59] [INFO] [Eval_BASELINE] ======================================================================
+[2026-11-05 19:13:59] [INFO] [Eval_BASELINE]    FACE ANTI-SPOOFING EVALUATION: BASELINE
+[2026-11-05 19:13:59] [INFO] [Eval_BASELINE]    Checkpoint: face_antispoofing_stt12/checkpoints/best_baseline_model.pth
+[2026-11-05 19:13:59] [INFO] [Eval_BASELINE]    Evaluation Split: TEST | Device: cuda
+[2026-11-05 19:13:59] [INFO] [Eval_BASELINE] ======================================================================
+[2026-11-05 19:14:04] [INFO] [Eval_BASELINE] [*] Estimating optimal decision threshold on Validation Set...
