@@ -2,7 +2,7 @@
 Face Detection and Bounding Box Utilities
 Supports MediaPipe Face Detection with landmark verification,
 OpenCV Haar Cascade fallback, bounding-box temporal smoothing,
-and MSU-MFSD .face annotation parsing.
+multi-face detection, blur checking, and MSU-MFSD .face annotation parsing.
 
 Author: Team STT 12
 """
@@ -30,6 +30,7 @@ class DetectedFace:
         landmarks: Optional[Dict[str, Tuple[int, int]]] = None,
         is_valid: bool = True,
         reason: str = "OK",
+        blur_score: float = 100.0,
     ):
         self.left = int(left)
         self.top = int(top)
@@ -39,6 +40,7 @@ class DetectedFace:
         self.landmarks = landmarks or {}
         self.is_valid = bool(is_valid)
         self.reason = str(reason)
+        self.blur_score = float(blur_score)
 
     @property
     def bbox(self) -> Tuple[int, int, int, int]:
@@ -69,12 +71,12 @@ class DetectedFace:
         return iter((self.left, self.top, self.right, self.bottom, self.confidence))
 
     def __getitem__(self, idx: int):
-        return (self.left, self.top, self.right, self.bottom, self.confidence)[idx]
+        return (self.left, self.top, self.right, self.bottom, self.confidence, self.landmarks, self.is_valid, self.reason)[idx]
 
     def __repr__(self) -> str:
         return (
             f"DetectedFace(bbox=({self.left}, {self.top}, {self.right}, {self.bottom}), "
-            f"conf={self.confidence:.2f}, valid={self.is_valid}, reason='{self.reason}')"
+            f"conf={self.confidence:.2f}, valid={self.is_valid}, blur={self.blur_score:.1f}, reason='{self.reason}')"
         )
 
 
@@ -82,12 +84,16 @@ class FaceBoundingBoxSmoother:
     """
     Applies Exponential Moving Average (EMA) smoothing to bounding box coordinates
     across consecutive video frames to eliminate detection jitter.
+    Tracks center displacement to detect when a new face enters the scene.
     """
 
-    def __init__(self, alpha: float = 0.65, min_iou: float = 0.45):
+    def __init__(self, alpha: float = 0.65, min_iou: float = 0.45, max_displacement: float = 120.0):
         self.alpha = alpha
         self.min_iou = min_iou
+        self.max_displacement = max_displacement
         self.prev_bbox: Optional[Tuple[float, float, float, float]] = None
+        self.prev_center: Optional[Tuple[float, float]] = None
+        self.has_switched_person: bool = False
 
     @staticmethod
     def compute_iou(boxA: Tuple[float, float, float, float], boxB: Tuple[float, float, float, float]) -> float:
@@ -104,31 +110,46 @@ class FaceBoundingBoxSmoother:
         return float(iou)
 
     def smooth(self, current_bbox: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
-        if self.prev_bbox is None:
+        curr_cx = (current_bbox[0] + current_bbox[2]) / 2.0
+        curr_cy = (current_bbox[1] + current_bbox[3]) / 2.0
+
+        if self.prev_bbox is None or self.prev_center is None:
             self.prev_bbox = tuple(map(float, current_bbox))
+            self.prev_center = (curr_cx, curr_cy)
+            self.has_switched_person = False
             return current_bbox
 
+        # Check displacement between consecutive frames
+        dist = np.hypot(curr_cx - self.prev_center[0], curr_cy - self.prev_center[1])
         iou = self.compute_iou(self.prev_bbox, tuple(map(float, current_bbox)))
-        if iou >= self.min_iou:
-            # Same face in consecutive frame: smooth coordinates
-            smoothed = [
-                self.alpha * p + (1.0 - self.alpha) * c
-                for p, c in zip(self.prev_bbox, current_bbox)
-            ]
-            self.prev_bbox = (smoothed[0], smoothed[1], smoothed[2], smoothed[3])
-            return (
-                int(round(smoothed[0])),
-                int(round(smoothed[1])),
-                int(round(smoothed[2])),
-                int(round(smoothed[3])),
-            )
-        else:
-            # Face shifted significantly or new face: reset
+
+        if dist > self.max_displacement or iou < self.min_iou:
+            # Significant displacement or abrupt jump: new person or sudden movement
             self.prev_bbox = tuple(map(float, current_bbox))
+            self.prev_center = (curr_cx, curr_cy)
+            self.has_switched_person = True
             return current_bbox
+
+        # Same face: smooth coordinates
+        self.has_switched_person = False
+        smoothed = [
+            self.alpha * p + (1.0 - self.alpha) * c
+            for p, c in zip(self.prev_bbox, current_bbox)
+        ]
+        self.prev_bbox = (smoothed[0], smoothed[1], smoothed[2], smoothed[3])
+        self.prev_center = ((smoothed[0] + smoothed[2]) / 2.0, (smoothed[1] + smoothed[3]) / 2.0)
+
+        return (
+            int(round(smoothed[0])),
+            int(round(smoothed[1])),
+            int(round(smoothed[2])),
+            int(round(smoothed[3])),
+        )
 
     def reset(self):
         self.prev_bbox = None
+        self.prev_center = None
+        self.has_switched_person = False
 
 
 class FaceDetector:
@@ -136,7 +157,8 @@ class FaceDetector:
     Robust Face Detector supporting:
     - MediaPipe BlazeFace (high accuracy, continuous confidence, 6 keypoints)
     - OpenCV Haar Cascade (legacy fallback)
-    - Geometric and facial landmark sanity validation
+    - Geometric, blur, and facial landmark sanity validation
+    - Multi-face detection & Single-face authentication filtering
     - Temporal bounding box smoothing
     """
 
@@ -144,13 +166,15 @@ class FaceDetector:
         self,
         backend: str = "auto",
         min_size: Tuple[int, int] = (60, 60),
-        min_confidence: float = 0.60,
+        min_confidence: float = 0.70,
+        min_blur_score: float = 15.0,
         smooth_boxes: bool = True,
         scale_factor: float = 1.1,
         min_neighbors: int = 5,
     ):
         self.min_size = min_size
         self.min_confidence = min_confidence
+        self.min_blur_score = min_blur_score
         self.scale_factor = scale_factor
         self.min_neighbors = min_neighbors
         self.smooth_boxes = smooth_boxes
@@ -159,6 +183,8 @@ class FaceDetector:
         self.backend = backend.lower()
         self.mp_detector = None
         self.haar_detector = None
+        self.has_multiple_faces: bool = False
+        self.raw_detection_count: int = 0
 
         # 1. Try initializing MediaPipe Face Detector
         if self.backend in ["auto", "mediapipe"]:
@@ -182,7 +208,6 @@ class FaceDetector:
             from mediapipe.tasks.python.vision import FaceDetectorOptions
             from mediapipe.tasks.python import BaseOptions
 
-            # Model path
             base_dir = Path(__file__).resolve().parent.parent
             model_path = base_dir / "models" / "blaze_face_short_range.tflite"
 
@@ -213,16 +238,41 @@ class FaceDetector:
         else:
             self.haar_detector = None
 
+    def compute_blur_score(self, image: np.ndarray, bbox: Tuple[int, int, int, int]) -> float:
+        """Computes variance of Laplacian as blur metric. Lower values indicate blur."""
+        H, W = image.shape[:2]
+        l, t, r, b = bbox
+        l = max(0, min(W - 1, l))
+        t = max(0, min(H - 1, t))
+        r = max(0, min(W, r))
+        b = max(0, min(H, b))
+
+        if r <= l + 10 or b <= t + 10:
+            return 0.0
+
+        patch = image[t:b, l:r]
+        if patch.ndim == 3:
+            gray_patch = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+        else:
+            gray_patch = patch
+
+        # Resized for consistent blur scale
+        gray_std = cv2.resize(gray_patch, (100, 100), interpolation=cv2.INTER_AREA)
+        blur_var = cv2.Laplacian(gray_std, cv2.CV_64F).var()
+        return float(blur_var)
+
     def validate_face_geometry(
         self,
         image_shape: Tuple[int, int],
         bbox: Tuple[int, int, int, int],
-        landmarks: Optional[Dict[str, Tuple[int, int]]] = None
+        landmarks: Optional[Dict[str, Tuple[int, int]]] = None,
+        image: Optional[np.ndarray] = None
     ) -> Tuple[bool, str]:
         """
         Validates whether the detected bounding box and landmarks represent a realistic human face
         rather than a random background object (poster, text, door, cup, shelf).
         Does NOT reject faces presented on printed paper or screens (Anti-Spoofing checks that).
+        returns: (is_valid, reason)
         """
         H, W = image_shape[:2]
         left, top, right, bottom = bbox
@@ -240,16 +290,22 @@ class FaceDetector:
         if face_area < 0.010 * frame_area:
             return False, f"Face area too small ({face_area/frame_area*100:.2f}% of frame)"
 
-        # 2. Aspect Ratio: typical frontal human face width/height is ~0.60 to 1.45
+        # 2. Aspect Ratio: typical frontal human face width/height is ~0.55 to 1.45
         aspect = float(w) / max(1, h)
         if aspect < 0.55 or aspect > 1.45:
             return False, f"Abnormal aspect ratio ({aspect:.2f} outside [0.55, 1.45])"
 
         # 3. Boundary bounds
-        if left < -int(0.3 * w) or top < -int(0.3 * h) or right > W + int(0.3 * w) or bottom > H + int(0.3 * h):
+        if left < -int(0.25 * w) or top < -int(0.25 * h) or right > W + int(0.25 * w) or bottom > H + int(0.25 * h):
             return False, "Face heavily clipped outside image frame"
 
-        # 4. Landmark Sanity Verification (if landmarks available)
+        # 4. Blur check
+        if image is not None:
+            blur_val = self.compute_blur_score(image, bbox)
+            if blur_val < self.min_blur_score:
+                return False, f"Face too blurry (blur={blur_val:.1f} < {self.min_blur_score:.1f})"
+
+        # 5. Landmark Sanity Verification (if landmarks available)
         if landmarks:
             re = landmarks.get("right_eye")
             le = landmarks.get("left_eye")
@@ -287,16 +343,18 @@ class FaceDetector:
         self,
         image: np.ndarray,
         attendance_mode: bool = False,
-        attendance_roi: Optional[Tuple[float, float, float, float]] = None,
+        allow_multi: bool = False,
     ) -> List[DetectedFace]:
         """
         Detects faces in BGR/RGB image.
         Returns list of DetectedFace objects, sorted by area descending (largest first).
-        If attendance_mode is True, prioritizes the primary face matching the attendance view.
+        Tracks multi-face occurrence for single-person attendance constraint.
         """
         if image is None or image.size == 0:
             if self.smoother:
                 self.smoother.reset()
+            self.has_multiple_faces = False
+            self.raw_detection_count = 0
             return []
 
         H, W = image.shape[:2]
@@ -304,7 +362,6 @@ class FaceDetector:
 
         # 1. MediaPipe detection
         if self.active_backend == "mediapipe" and self.mp_detector is not None:
-            # MediaPipe expects RGB
             if image.ndim == 3:
                 rgb_img = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if image.shape[2] == 3 else image
             else:
@@ -331,7 +388,6 @@ class FaceDetector:
                     # Extract landmarks
                     landmarks = {}
                     if det.keypoints and len(det.keypoints) >= 4:
-                        # 0: right_eye, 1: left_eye, 2: nose_tip, 3: mouth_center, 4: right_ear, 5: left_ear
                         landmarks["right_eye"] = (int(det.keypoints[0].x * W), int(det.keypoints[0].y * H))
                         landmarks["left_eye"] = (int(det.keypoints[1].x * W), int(det.keypoints[1].y * H))
                         landmarks["nose"] = (int(det.keypoints[2].x * W), int(det.keypoints[2].y * H))
@@ -340,7 +396,10 @@ class FaceDetector:
                             landmarks["right_ear"] = (int(det.keypoints[4].x * W), int(det.keypoints[4].y * H))
                             landmarks["left_ear"] = (int(det.keypoints[5].x * W), int(det.keypoints[5].y * H))
 
-                    is_valid, reason = self.validate_face_geometry((H, W), (left, top, right, bottom), landmarks)
+                    is_valid, reason = self.validate_face_geometry(
+                        (H, W), (left, top, right, bottom), landmarks, image=image
+                    )
+                    blur_val = self.compute_blur_score(image, (left, top, right, bottom))
 
                     face_obj = DetectedFace(
                         left=left,
@@ -351,23 +410,23 @@ class FaceDetector:
                         landmarks=landmarks,
                         is_valid=is_valid,
                         reason=reason,
+                        blur_score=blur_val
                     )
                     detected_candidates.append(face_obj)
             except Exception:
                 detected_candidates = []
 
-        # 2. Fallback to Haar Cascade if MediaPipe returned no detections or failed
+        # 2. Fallback to Haar Cascade
         if not detected_candidates and self.haar_detector is not None:
             if image.ndim == 3:
                 gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
             else:
                 gray = image
 
-            # Note: avoid cv2.equalizeHist on webcam as it introduces extreme contrast on room clutter
             faces_haar = self.haar_detector.detectMultiScale(
                 gray,
                 scaleFactor=self.scale_factor,
-                minNeighbors=self.min_neighbors + 2,  # slightly stricter to filter false objects
+                minNeighbors=self.min_neighbors + 2,
                 minSize=self.min_size,
                 flags=cv2.CASCADE_SCALE_IMAGE
             )
@@ -378,7 +437,10 @@ class FaceDetector:
                 right = int(x + w)
                 bottom = int(y + h)
 
-                is_valid, reason = self.validate_face_geometry((H, W), (left, top, right, bottom), landmarks=None)
+                is_valid, reason = self.validate_face_geometry(
+                    (H, W), (left, top, right, bottom), landmarks=None, image=image
+                )
+                blur_val = self.compute_blur_score(image, (left, top, right, bottom))
                 face_obj = DetectedFace(
                     left=left,
                     top=top,
@@ -388,16 +450,20 @@ class FaceDetector:
                     landmarks={},
                     is_valid=is_valid,
                     reason=reason,
+                    blur_score=blur_val
                 )
                 detected_candidates.append(face_obj)
 
+        self.raw_detection_count = len(detected_candidates)
         if not detected_candidates:
             if self.smoother:
                 self.smoother.reset()
+            self.has_multiple_faces = False
             return []
 
         # Filter out geometrically invalid detections (non-face objects)
         valid_faces = [f for f in detected_candidates if f.is_valid]
+        self.has_multiple_faces = (len(valid_faces) > 1)
         faces_to_return = valid_faces if valid_faces else detected_candidates
 
         # Attendance mode: sort by distance to frame center + area weight
@@ -406,12 +472,12 @@ class FaceDetector:
             def face_priority(f: DetectedFace) -> float:
                 fcx, fcy = f.center
                 dist = np.hypot(fcx - cx_img, fcy - cy_img)
-                # Maximize area, minimize center distance
                 return (f.area) / (1.0 + 0.002 * dist * dist)
 
             faces_to_return.sort(key=face_priority, reverse=True)
-            # Retain only the primary attendance candidate
-            faces_to_return = faces_to_return[:1]
+            if not allow_multi:
+                # Keep primary face
+                faces_to_return = faces_to_return[:1]
         else:
             # Sort by area descending (largest face first)
             faces_to_return.sort(key=lambda f: f.area, reverse=True)
@@ -429,14 +495,17 @@ class FaceDetector:
                 landmarks=primary.landmarks,
                 is_valid=primary.is_valid,
                 reason=primary.reason,
+                blur_score=primary.blur_score
             )
 
         return faces_to_return
 
     def reset(self):
-        """Resets temporal smoothing history."""
+        """Resets temporal smoothing history and tracking state."""
         if self.smoother:
             self.smoother.reset()
+        self.has_multiple_faces = False
+        self.raw_detection_count = 0
 
 
 class FaceAnnotationReader:
@@ -478,7 +547,6 @@ class FaceAnnotationReader:
         if frame_idx in self.annotations:
             return self.annotations[frame_idx]
 
-        # Fallback to nearest frame within 5 frames
         if self.annotations:
             closest_idx = min(self.annotations.keys(), key=lambda k: abs(k - frame_idx))
             if abs(closest_idx - frame_idx) <= 5:

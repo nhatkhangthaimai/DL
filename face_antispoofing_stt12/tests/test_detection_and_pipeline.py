@@ -293,3 +293,60 @@ def test_bounding_box_smoother_stability():
     # Smoothed box should be interpolated between box1 and box2, dampening jitter
     assert box1[0] < s2[0] < box2[0]
 
+
+def test_probability_oscillation_near_half(tmp_path, base_config):
+    """
+    Tests Section XIII requirement:
+    When probabilities oscillate around 0.5 (e.g. 0.55, 0.48, 0.53, 0.51),
+    state must remain in VERIFYING or UNKNOWN without constantly flipping between LIVE and SPOOF!
+    """
+    ckpt_path = tmp_path / "dummy_baseline.pth"
+    model = ResNet34Baseline(num_classes=2, pretrained=False)
+    torch.save({"model_state_dict": model.state_dict(), "epoch": 1, "val_acer": 0.0}, str(ckpt_path))
+
+    predictor = FaceAntiSpoofingPredictor(
+        checkpoint_path=str(ckpt_path),
+        config=base_config,
+        device="cpu",
+        model_type="baseline",
+        temporal_window=10,
+        min_stable_frames=6,
+        live_threshold=0.65,
+        spoof_threshold=0.65,
+    )
+
+    states = []
+    dummy_face = np.random.randint(0, 256, (224, 224, 3), dtype=np.uint8)
+    oscillating_spoof_probs = [0.45, 0.52, 0.47, 0.49, 0.51, 0.48]
+
+    for sp in oscillating_spoof_probs:
+        l_live = float(np.log(max(1e-5, 1.0 - sp)))
+        l_spoof = float(np.log(max(1e-5, sp)))
+        predictor.model = lambda x: torch.tensor([[l_live, l_spoof]], dtype=torch.float32)
+        res = predictor.predict_face(dummy_face)
+        states.append(res["state"])
+
+    for s in states:
+        assert s in [InferenceState.SEARCHING, InferenceState.VERIFYING, InferenceState.UNKNOWN], (
+            f"Oscillating frame prematurely reached {s}!"
+        )
+
+
+def test_multiple_faces_state(tmp_path, base_config):
+    ckpt_path = tmp_path / "dummy_baseline.pth"
+    model = ResNet34Baseline(num_classes=2, pretrained=False)
+    torch.save({"model_state_dict": model.state_dict(), "epoch": 1, "val_acer": 0.0}, str(ckpt_path))
+
+    predictor = FaceAntiSpoofingPredictor(
+        checkpoint_path=str(ckpt_path),
+        config=base_config,
+        device="cpu",
+        model_type="baseline"
+    )
+
+    dummy_face = np.random.randint(0, 256, (224, 224, 3), dtype=np.uint8)
+    res = predictor.predict_face(dummy_face, has_multiple_faces=True)
+    assert res["state"] == InferenceState.MULTIPLE_FACES
+    assert "[MULTIPLE FACES]" in res["final_decision"]
+
+

@@ -62,9 +62,9 @@ Examples:
     # 6. Demo
     demo_parser = subparsers.add_parser("demo", help="Run webcam live demo")
     demo_parser.add_argument("--config", type=str, default="configs/config.yaml")
-    demo_parser.add_argument("--checkpoint", type=str, default="checkpoints/best_fusion_model.pth")
+    demo_parser.add_argument("--checkpoint", type=str, default="checkpoints/best_baseline_model.pth")
     demo_parser.add_argument("--camera", type=int, default=0)
-    demo_parser.add_argument("--model", type=str, default="fusion")
+    demo_parser.add_argument("--model", type=str, default="baseline")
 
     # 7. Test
     test_parser = subparsers.add_parser("test", help="Run pytest unit & integration tests")

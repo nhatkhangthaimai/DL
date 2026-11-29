@@ -16,7 +16,7 @@ paths:
   checkpoints_dir: "checkpoints"
   results_dir: "results"
   logs_dir: "logs"
-  best_model_path: "checkpoints/best_fusion_model.pth"
+  best_model_path: "checkpoints/best_baseline_model.pth"
   fusion_model_path: "checkpoints/best_fusion_model.pth"
   baseline_model_path: "checkpoints/best_baseline_model.pth"
 
@@ -72,6 +72,13 @@ inference:
   threshold_live: 0.38 # Prob(Spoof) <= 0.38 is classified as LIVE (Live Prob >= 62%)
   threshold_spoof: 0.55 # Prob(Spoof) >= 0.55 is classified as SPOOF
   # Zone between 0.38 and 0.55 is UNKNOWN / VERIFYING uncertainty band
+  # Calibrated on Validation Set:
+  baseline:
+    threshold_live: 0.380
+    threshold_spoof: 0.540
+  fusion:
+    threshold_live: 0.195
+    threshold_spoof: 0.385
   smooth_window: 7 # Moving window filter for temporal stability
   confirm_frames: 4 # Number of consecutive frames needed to confirm a decision
   hysteresis_frames: 4 # Number of consecutive counter-frames required to switch states

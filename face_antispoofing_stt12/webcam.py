@@ -4,18 +4,19 @@ Real-time Face Anti-Spoofing Webcam Demo for Access Control & Attendance Systems
 Author: Team STT 12 - Face Anti-Spoofing
 
 Enhanced with:
-- MediaPipe Face Detector with continuous confidence & 6 facial landmarks
-- Robust non-face object filtering
-- Dual-threshold calibrated inference & Hysteresis State Machine
-- States: [ACCESS GRANTED - LIVE], [ACCESS DENIED - SPOOF], [VERIFYING], [UNKNOWN], [NO FACE]
+- MediaPipe BlazeFace Detector with continuous confidence & 6 facial landmarks
+- Anatomical landmark geometry & Laplacian blur verification
+- Dual-threshold calibrated inference & 7-state Hysteresis State Machine
+- States: [LIVE], [SPOOF], [VERIFYING], [UNKNOWN], [SEARCHING], [MULTIPLE_FACES], [NO FACE]
 - Anti-flicker temporal probability smoothing & bounding box stabilization
+- Deep Debug HUD overlay (Toggle with 'D' key)
 """
 
 import sys
 import argparse
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -25,13 +26,79 @@ from src.face_detection import FaceDetector, crop_face_with_margin, DetectedFace
 from src.utils import load_config, setup_logger, FPSCounter
 
 
+def draw_debug_hud(
+    frame: np.ndarray,
+    res: dict,
+    face: Optional[DetectedFace],
+    current_fps: float,
+    model_type: str,
+    checkpoint_name: str,
+    detector_backend: str,
+    threshold_live: float,
+    threshold_spoof: float,
+    expanded_box: Optional[Tuple[int, int, int, int]] = None
+):
+    """Renders a semi-transparent Deep Debug telemetry overlay."""
+    h, w = frame.shape[:2]
+    hud_w = 370
+    hud_h = 285
+    x1 = max(10, w - hud_w - 20)
+    y1 = 65
+    x2 = x1 + hud_w
+    y2 = y1 + hud_h
+
+    # Create semi-transparent background panel
+    overlay = frame.copy()
+    cv2.rectangle(overlay, (x1, y1), (x2, y2), (18, 18, 22), -1)
+    cv2.addWeighted(overlay, 0.82, frame, 0.18, 0, frame)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), (90, 90, 100), 1)
+
+    # Header
+    cv2.putText(frame, "=== FAS DEEP DEBUG TELEMETRY ===", (x1 + 14, y1 + 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 230, 255), 1, cv2.LINE_AA)
+    cv2.putText(frame, "Press 'D' to toggle HUD", (x1 + 215, y1 + 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.38, (160, 160, 160), 1, cv2.LINE_AA)
+    cv2.line(frame, (x1 + 10, y1 + 30), (x2 - 10, y1 + 30), (60, 60, 70), 1)
+
+    # Telemetry Rows
+    det_conf = (face.confidence * 100.0) if face else 0.0
+    num_lms = len(face.landmarks) if (face and face.landmarks) else 0
+    blur_score = face.blur_score if face else 0.0
+    blur_tag = "Sharp" if blur_score >= 25.0 else "Blurry"
+    latency_ms = res.get("inference_latency_ms", 0.0)
+    stable_cnt = res.get("stable_frame_count", 0)
+    state_str = str(res.get("state", "UNKNOWN"))
+
+    bbox_str = f"({expanded_box[0]}, {expanded_box[1]}, {expanded_box[2]-expanded_box[0]}, {expanded_box[3]-expanded_box[1]})" if expanded_box else "N/A"
+
+    lines = [
+        ("Model / Checkpoint:", f"{model_type.upper()} ({checkpoint_name[:18]})", (255, 255, 255)),
+        ("Detector / Conf:", f"{detector_backend.upper()} | {det_conf:.1f}%", (220, 220, 220)),
+        ("BBox (x,y,w,h):", bbox_str, (200, 200, 200)),
+        ("Facial Landmarks:", f"{num_lms}/6 points ({'OK' if num_lms >= 4 else 'N/A'})", (220, 220, 220)),
+        ("Laplacian Blur:", f"{blur_score:.1f} ({blur_tag})", (100, 255, 100) if blur_score >= 25 else (50, 150, 255)),
+        ("Raw Live / Spoof:", f"{res.get('raw_live_prob', 0)*100:.1f}% / {res.get('raw_spoof_prob', 0)*100:.1f}%", (255, 215, 0)),
+        ("Smooth Live / Spoof:", f"{res.get('live_prob', 0)*100:.1f}% / {res.get('spoof_prob', 0)*100:.1f}%", (0, 255, 255)),
+        ("Dual Thresholds:", f"Live<={threshold_live:.2f} | Spoof>={threshold_spoof:.2f}", (180, 180, 240)),
+        ("State / Stable Cnt:", f"{state_str} ({stable_cnt} frames)", (0, 255, 0) if state_str == "LIVE" else ((0, 0, 255) if state_str == "SPOOF" else (255, 180, 0))),
+        ("Performance / FPS:", f"{latency_ms:.2f} ms | {current_fps:.1f} FPS", (220, 255, 220)),
+    ]
+
+    curr_y = y1 + 50
+    for label, val, color in lines:
+        cv2.putText(frame, label, (x1 + 14, curr_y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (160, 160, 160), 1, cv2.LINE_AA)
+        cv2.putText(frame, val, (x1 + 165, curr_y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, color, 1, cv2.LINE_AA)
+        curr_y += 22
+
+
 def run_webcam(
     checkpoint_path: Optional[str] = None,
     config_path: str = "configs/config.yaml",
     camera_id: int = 0,
     model_type: str = "baseline",
     detector_backend: str = "auto",
-    attendance_mode: bool = True
+    attendance_mode: bool = True,
+    show_debug_hud: bool = False
 ):
     logger = setup_logger("WebcamDemo", "logs/webcam.log")
     config = load_config(config_path)
@@ -86,14 +153,24 @@ def run_webcam(
     logger.info(f"[+] FAS Predictor loaded on device '{predictor.device}'. "
                 f"Dual Thresholds: Live<={predictor.threshold_live:.2f}, Spoof>={predictor.threshold_spoof:.2f}")
 
-    # Open Camera with error recovery
-    cap = cv2.VideoCapture(camera_id, cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY)
-    if not cap.isOpened():
-        # Fallback without CAP_DSHOW
-        cap = cv2.VideoCapture(camera_id)
+    # Open Camera with error recovery (supports USB camera ID 0, 1... or IP stream URL)
+    cam_source = camera_id
+    if isinstance(camera_id, str):
+        if camera_id.isdigit():
+            cam_source = int(camera_id)
+        elif camera_id.startswith(("http://", "https://", "rtsp://")):
+            cam_source = camera_id
+
+    if isinstance(cam_source, int):
+        cap = cv2.VideoCapture(cam_source, cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(cam_source)
+    else:
+        logger.info(f"[*] Opening network camera stream: {cam_source}")
+        cap = cv2.VideoCapture(cam_source)
 
     if not cap.isOpened():
-        logger.error(f"Cannot open camera index {camera_id}. Check if webcam is connected or in use by another app.")
+        logger.error(f"Cannot open camera source '{camera_id}'. Check if camera is connected, URL is reachable, or in use by another app.")
         sys.exit(1)
 
     # Configure resolution
@@ -105,9 +182,13 @@ def run_webcam(
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(window_name, 1080, 720)
 
-    logger.info("[+] Camera initialized. Controls: 'Q'/'ESC' to Exit, 'R' to Reset State, 'T' to Toggle Model.")
+    logger.info("[+] Camera initialized. Controls: [Q]=Exit, [R]=Reset, [T]=Switch Model, [D]=Toggle Debug HUD")
 
     consecutive_read_failures = 0
+    debug_mode = show_debug_hud
+    toast_message = f"ACTIVE MODEL: {model_type.upper()}"
+    toast_timer = time.time() + 3.0
+
     while True:
         ret, frame = cap.read()
         if not ret or frame is None or frame.size == 0:
@@ -124,10 +205,16 @@ def run_webcam(
 
         # 1. Detect faces with geometric & landmark validation
         faces = detector.detect_faces(frame, attendance_mode=attendance_mode)
+        valid_faces = [f for f in faces if f.is_valid]
+        has_multi = detector.has_multiple_faces or (len(valid_faces) > 1 and attendance_mode)
+
+        last_res = None
+        last_primary_face = None
+        last_expanded_box = None
 
         if not faces:
             # Handle No Face state
-            res = predictor.handle_no_face()
+            last_res = predictor.handle_no_face()
 
             # Status Banner: No Face
             cv2.rectangle(frame, (0, 0), (w, 58), (20, 20, 20), -1)
@@ -141,6 +228,11 @@ def run_webcam(
                 2,
                 cv2.LINE_AA
             )
+            # Model badge on top right
+            model_badge = f"MODEL: {model_type.upper()}"
+            badge_color = (0, 230, 255) if model_type == "baseline" else (255, 140, 0)
+            (bw, bh), _ = cv2.getTextSize(model_badge, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 2)
+            cv2.putText(frame, model_badge, (w - bw - 20, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.62, badge_color, 2, cv2.LINE_AA)
         else:
             # Process faces (attendance mode focuses on primary face)
             for idx, face in enumerate(faces):
@@ -162,15 +254,26 @@ def run_webcam(
 
                 # Convert to RGB for Deep Learning inference
                 cropped_face_rgb = cv2.cvtColor(cropped_face_bgr, cv2.COLOR_BGR2RGB)
+                face_center = (int((face.left + face.right) / 2), int((face.top + face.bottom) / 2))
 
                 # 2. FAS Inference through Hysteresis State Machine
-                res = predictor.predict_face(cropped_face_rgb)
+                res = predictor.predict_face(
+                    cropped_face_rgb,
+                    detection_confidence=face.confidence,
+                    face_center=face_center,
+                    has_multiple_faces=has_multi
+                )
                 state = res["state"]
                 live_prob = res["live_prob"]
                 spoof_prob = res["spoof_prob"]
                 conf_pct = res["confidence"] * 100.0
 
-                # 3. Visual Styling based on State
+                if idx == 0:
+                    last_res = res
+                    last_primary_face = face
+                    last_expanded_box = expanded_box
+
+                # 3. Visual Styling based on 7 States
                 if state == InferenceState.LIVE:
                     box_color = (40, 220, 40)      # Neon Green (BGR)
                     status_text = "[ACCESS GRANTED] Genuine Live Face Verified"
@@ -181,11 +284,21 @@ def run_webcam(
                     status_text = "[ACCESS DENIED] Spoof Attack Detected!"
                     status_color = (30, 30, 240)
                     tag_title = f"SPOOF ({spoof_prob*100:.1f}%)"
+                elif state == InferenceState.MULTIPLE_FACES:
+                    box_color = (0, 140, 255)     # Deep Orange (BGR)
+                    status_text = "[ACCESS BLOCKED] MULTIPLE FACES DETECTED - 1 Person Only!"
+                    status_color = (0, 140, 255)
+                    tag_title = "MULTIPLE FACES"
                 elif state == InferenceState.VERIFYING:
                     box_color = (230, 180, 40)     # Sky Cyan / Light Blue (BGR)
                     status_text = f"[VERIFYING] Analyzing Face ({res['history_length']}/{predictor.smooth_window})... Hold Still"
                     status_color = (230, 180, 40)
                     tag_title = f"VERIFYING ({conf_pct:.0f}%)"
+                elif state == InferenceState.SEARCHING:
+                    box_color = (180, 180, 180)    # Gray / Neutral
+                    status_text = "[SEARCHING] Face detected - Stabilizing tracking..."
+                    status_color = (180, 180, 180)
+                    tag_title = "SEARCHING"
                 else:  # UNKNOWN
                     box_color = (0, 165, 255)      # Amber / Orange (BGR)
                     status_text = "[UNKNOWN] Liveness Ambiguous - Please adjust lighting or distance"
@@ -254,19 +367,52 @@ def run_webcam(
                         cv2.LINE_AA
                     )
 
+                    # Model badge on top right
+                    model_badge = f"MODEL: {model_type.upper()}"
+                    badge_color = (0, 230, 255) if model_type == "baseline" else (255, 140, 0)
+                    (bw, bh), _ = cv2.getTextSize(model_badge, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 2)
+                    cv2.putText(frame, model_badge, (w - bw - 20, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.62, badge_color, 2, cv2.LINE_AA)
+
+        # On-screen Toast Notification (e.g. Model Switch)
+        if time.time() < toast_timer:
+            overlay_t = frame.copy()
+            toast_w, toast_h = 460, 46
+            tx1 = w // 2 - toast_w // 2
+            ty1 = 70
+            cv2.rectangle(overlay_t, (tx1, ty1), (tx1 + toast_w, ty1 + toast_h), (20, 20, 25), -1)
+            cv2.addWeighted(overlay_t, 0.85, frame, 0.15, 0, frame)
+            t_border_col = (0, 230, 255) if "BASELINE" in toast_message else (255, 140, 0)
+            cv2.rectangle(frame, (tx1, ty1), (tx1 + toast_w, ty1 + toast_h), t_border_col, 2)
+            cv2.putText(frame, toast_message, (tx1 + 18, ty1 + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.64, (255, 255, 255), 2, cv2.LINE_AA)
+
+        # Deep Debug HUD Overlay
+        if debug_mode and last_res is not None:
+            draw_debug_hud(
+                frame=frame,
+                res=last_res,
+                face=last_primary_face,
+                current_fps=current_fps,
+                model_type=model_type,
+                checkpoint_name=Path(checkpoint_path).name,
+                detector_backend=detector.active_backend,
+                threshold_live=predictor.threshold_live,
+                threshold_spoof=predictor.threshold_spoof,
+                expanded_box=last_expanded_box
+            )
+
         # Bottom HUD: FPS, Architecture, Controls
         cv2.rectangle(frame, (0, h - 48), (w, h), (15, 15, 15), -1)
         hud_text = (
             f"FPS: {current_fps:.1f} | Model: {model_type.upper()} | "
             f"Detector: {detector.active_backend.upper()} | "
-            f"Keys: [Q]=Exit  [R]=Reset State  [T]=Switch Model"
+            f"Keys: [Q]=Exit  [R]=Reset  [T]=Switch Model  [D]=Toggle Debug HUD"
         )
         cv2.putText(
             frame,
             hud_text,
             (20, h - 16),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.54,
+            0.52,
             (210, 210, 210),
             1,
             cv2.LINE_AA
@@ -276,9 +422,14 @@ def run_webcam(
         key = cv2.waitKey(1) & 0xFF
         if key in [ord("q"), ord("Q"), 27]:  # 27 = ESC
             break
+        elif key in [ord("d"), ord("D")]:
+            debug_mode = not debug_mode
+            logger.info(f"[*] Deep Debug HUD {'ENABLED' if debug_mode else 'DISABLED'}")
         elif key in [ord("r"), ord("R")]:
             predictor.reset()
             detector.reset()
+            toast_message = "STATE RESET COMPLETED"
+            toast_timer = time.time() + 1.5
             logger.info("[*] State machine and temporal filters reset.")
         elif key in [ord("t"), ord("T")]:
             # Toggle between baseline and fusion model
@@ -293,6 +444,8 @@ def run_webcam(
                     model_type=model_type,
                     smooth_window=config.get("inference", {}).get("smooth_window", 7)
                 )
+                toast_message = f"SWITCHED TO: {model_type.upper()} MODEL"
+                toast_timer = time.time() + 2.5
                 logger.info(f"[*] Switched to model: {model_type.upper()} ({new_ckpt})")
             else:
                 logger.warning(f"Cannot switch: Checkpoint {new_ckpt} not found!")
@@ -306,10 +459,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Real-time Face Anti-Spoofing Webcam Demo")
     parser.add_argument("--checkpoint", type=str, default=None, help="Model checkpoint path")
     parser.add_argument("--config", type=str, default="configs/config.yaml", help="Config file path")
-    parser.add_argument("--camera", type=int, default=0, help="Webcam device ID (default: 0)")
+    parser.add_argument("--camera", type=str, default="0", help="Webcam device ID (0, 1) or IP stream URL (e.g. http://192.168.1.50:8080/video)")
     parser.add_argument("--model", type=str, default="baseline", choices=["fusion", "baseline"], help="Model type (default: baseline)")
     parser.add_argument("--detector", type=str, default="auto", choices=["auto", "mediapipe", "haar"], help="Face detector backend")
     parser.add_argument("--multi-face", action="store_true", help="Disable single-person attendance constraint to detect multiple faces")
+    parser.add_argument("--debug", action="store_true", help="Start with Deep Debug HUD visible")
     args = parser.parse_args()
 
     run_webcam(
@@ -318,5 +472,6 @@ if __name__ == "__main__":
         camera_id=args.camera,
         model_type=args.model,
         detector_backend=args.detector,
-        attendance_mode=not args.multi_face
+        attendance_mode=not args.multi_face,
+        show_debug_hud=args.debug
     )
