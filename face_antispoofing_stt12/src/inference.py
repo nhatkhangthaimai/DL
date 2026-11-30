@@ -29,13 +29,19 @@ from .utils import load_config, get_device, load_checkpoint
 
 
 class InferenceState:
-    NO_FACE = "NO_FACE"
-    SEARCHING = "SEARCHING"
-    VERIFYING = "VERIFYING"
+    NO_FACE = "NO FACE"
+    FACE_DETECTED = "FACE DETECTED"
+    FACE_QUALITY_LOW = "FACE QUALITY LOW"
+    PROCESSING = "PROCESSING"
+    UNCERTAIN = "UNCERTAIN"
     LIVE = "LIVE"
     SPOOF = "SPOOF"
-    UNKNOWN = "UNKNOWN"
-    MULTIPLE_FACES = "MULTIPLE_FACES"
+    MULTIPLE_FACES = "MULTIPLE FACES"
+
+    # Backward compatibility aliases
+    SEARCHING = "FACE DETECTED"
+    VERIFYING = "PROCESSING"
+    UNKNOWN = "UNCERTAIN"
 
 
 class FaceAntiSpoofingPredictor:
@@ -183,9 +189,9 @@ class FaceAntiSpoofingPredictor:
         if face_center is not None and self.last_face_center is not None:
             dist = np.hypot(face_center[0] - self.last_face_center[0], face_center[1] - self.last_face_center[1])
             if dist > 120.0:
-                # New person or abrupt movement -> reset state to SEARCHING
+                # New person or abrupt movement -> reset state to FACE_DETECTED
                 self.reset_smoothing()
-                self.current_state = InferenceState.SEARCHING
+                self.current_state = InferenceState.FACE_DETECTED
         if face_center is not None:
             self.last_face_center = face_center
 
@@ -235,26 +241,27 @@ class FaceAntiSpoofingPredictor:
         elif smooth_spoof_prob >= self.min_spoof_for_spoof:
             instant_proposal = InferenceState.SPOOF
         else:
-            instant_proposal = InferenceState.UNKNOWN
+            instant_proposal = InferenceState.UNCERTAIN
 
         # -------------------------------------------------------------
         # State Machine Transitions with Hysteresis
         # -------------------------------------------------------------
         num_accumulated = len(self.prob_history)
 
-        if num_accumulated < 3:
+        if num_accumulated < 2:
             # Newly acquired face
-            new_state = InferenceState.SEARCHING
+            new_state = InferenceState.FACE_DETECTED
             self.candidate_state = instant_proposal
             self.candidate_counter = 1
             self.stable_frame_count = 0
         elif num_accumulated < self.min_stable_frames or self.current_state in [
             InferenceState.NO_FACE,
-            InferenceState.SEARCHING,
-            InferenceState.VERIFYING,
-            InferenceState.MULTIPLE_FACES
+            InferenceState.FACE_DETECTED,
+            InferenceState.PROCESSING,
+            InferenceState.MULTIPLE_FACES,
+            InferenceState.FACE_QUALITY_LOW
         ]:
-            # Evidence gathering stage (VERIFYING)
+            # Evidence gathering stage (PROCESSING)
             if instant_proposal == self.candidate_state:
                 self.candidate_counter += 1
             else:
@@ -265,15 +272,15 @@ class FaceAntiSpoofingPredictor:
                 if instant_proposal in [InferenceState.LIVE, InferenceState.SPOOF]:
                     new_state = instant_proposal
                 elif self.enable_unknown_state:
-                    new_state = InferenceState.UNKNOWN
+                    new_state = InferenceState.UNCERTAIN
                 else:
                     new_state = InferenceState.LIVE if smooth_spoof_prob < self.threshold else InferenceState.SPOOF
             else:
-                new_state = InferenceState.VERIFYING
+                new_state = InferenceState.PROCESSING
 
             self.stable_frame_count = self.candidate_counter
         else:
-            # Active locked state (LIVE, SPOOF, UNKNOWN): Apply Hysteresis
+            # Active locked state (LIVE, SPOOF, UNCERTAIN): Apply Hysteresis
             if instant_proposal != self.current_state and instant_proposal in [InferenceState.LIVE, InferenceState.SPOOF]:
                 # Candidate opposed to current locked state
                 if instant_proposal == self.candidate_state:
@@ -282,23 +289,23 @@ class FaceAntiSpoofingPredictor:
                     self.candidate_state = instant_proposal
                     self.candidate_counter = 1
 
-                # Require half of min_stable_frames (e.g. 5 frames) to break lock
+                # Require half of min_stable_frames (e.g. 4-5 frames) to break lock
                 hysteresis_needed = max(3, self.min_stable_frames // 2)
                 if self.candidate_counter >= hysteresis_needed:
                     new_state = instant_proposal
                     self.candidate_counter = 0
                 else:
                     new_state = self.current_state
-            elif instant_proposal == InferenceState.UNKNOWN:
+            elif instant_proposal == InferenceState.UNCERTAIN:
                 # Temporary uncertainty margin: preserve current state unless lingering
-                if self.candidate_state == InferenceState.UNKNOWN:
+                if self.candidate_state == InferenceState.UNCERTAIN:
                     self.candidate_counter += 1
                 else:
-                    self.candidate_state = InferenceState.UNKNOWN
+                    self.candidate_state = InferenceState.UNCERTAIN
                     self.candidate_counter = 1
 
                 if self.candidate_counter >= self.min_stable_frames:
-                    new_state = InferenceState.UNKNOWN
+                    new_state = InferenceState.UNCERTAIN
                 else:
                     new_state = self.current_state
             else:
@@ -315,12 +322,16 @@ class FaceAntiSpoofingPredictor:
             decision_text = "[ACCESS GRANTED] Genuine Live Face Verified"
         elif self.current_state == InferenceState.SPOOF:
             decision_text = "[ACCESS DENIED] Spoof Attack Detected!"
-        elif self.current_state == InferenceState.VERIFYING:
-            decision_text = f"[VERIFYING] Analyzing Liveness ({len(self.prob_history)}/{self.min_stable_frames})... Hold still"
-        elif self.current_state == InferenceState.SEARCHING:
-            decision_text = "[SEARCHING] Face detected - Stabilizing tracking..."
+        elif self.current_state == InferenceState.PROCESSING:
+            decision_text = f"[PROCESSING] Analyzing face sequence ({len(self.prob_history)}/{self.min_stable_frames})... Hold still"
+        elif self.current_state == InferenceState.FACE_DETECTED:
+            decision_text = "[FACE DETECTED] Aligning face..."
+        elif self.current_state == InferenceState.MULTIPLE_FACES:
+            decision_text = "[MULTIPLE FACES] Only one person permitted at a time"
+        elif self.current_state == InferenceState.FACE_QUALITY_LOW:
+            decision_text = "[FACE QUALITY LOW] Image quality insufficient"
         else:
-            decision_text = "[UNKNOWN] Liveness ambiguous - Please adjust lighting or distance"
+            decision_text = "[UNCERTAIN] Liveness ambiguous - Please adjust lighting or distance"
 
         return self._build_result(
             raw_live=raw_live_prob,
@@ -383,16 +394,49 @@ class FaceAntiSpoofingPredictor:
             "spoof_threshold": self.min_spoof_for_spoof
         }
 
+    def handle_face_quality_low(self, reason: str, quality_metrics: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Handles frames where a face is detected but image quality is insufficient for secure authentication
+        (e.g., underexposed, blurry, too far, extreme tilt).
+        Never treats low quality as SPOOF or LIVE.
+        """
+        self.current_state = InferenceState.FACE_QUALITY_LOW
+        decision_text = f"[FACE QUALITY LOW] {reason}"
+        return {
+            "state": InferenceState.FACE_QUALITY_LOW,
+            "final_decision": decision_text,
+            "label": -1,
+            "label_name": "QUALITY LOW",
+            "confidence": 0.0,
+            "detection_confidence": 1.0,
+            "live_prob": 0.0,
+            "spoof_prob": 0.0,
+            "raw_live_prob": 0.0,
+            "raw_spoof_prob": 0.0,
+            "is_stable": False,
+            "stability_score": 0.0,
+            "history_length": len(self.prob_history),
+            "stable_frame_count": 0,
+            "inference_latency_ms": 0.0,
+            "model_type": self.model_type,
+            "checkpoint_name": self.checkpoint_name,
+            "threshold": self.threshold,
+            "live_threshold": self.min_live_prob,
+            "spoof_threshold": self.min_spoof_for_spoof,
+            "quality_reason": reason,
+            "quality_metrics": quality_metrics or {}
+        }
+
     def handle_no_face(self) -> Dict[str, Any]:
         """Handles frames where no face is detected."""
         self.empty_frames += 1
-        if self.empty_frames >= 3:
+        if self.empty_frames >= 2:
             self.reset_smoothing()
             self.current_state = InferenceState.NO_FACE
 
         return {
             "state": InferenceState.NO_FACE,
-            "final_decision": "[NO FACE DETECTED] Please stand before the camera",
+            "final_decision": "[NO FACE] Please stand in front of camera",
             "label": -1,
             "label_name": "NO FACE",
             "confidence": 0.0,

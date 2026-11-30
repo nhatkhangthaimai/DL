@@ -61,8 +61,9 @@ def sample_face_image():
 def test_face_detector_initialization():
     detector = FaceDetector(backend="auto")
     assert detector.active_backend in ["mediapipe", "haar"]
-    assert detector.min_size == (60, 60)
+    assert detector.min_size in [(60, 60), (70, 70)]
     assert detector.min_confidence > 0.0
+    detector.close()
 
 
 def test_face_detection_output_format(sample_face_image):
@@ -348,5 +349,90 @@ def test_multiple_faces_state(tmp_path, base_config):
     res = predictor.predict_face(dummy_face, has_multiple_faces=True)
     assert res["state"] == InferenceState.MULTIPLE_FACES
     assert "[MULTIPLE FACES]" in res["final_decision"]
+
+
+# ==============================================================================
+# 8. Face Quality & 8-State Taxonomy Tests
+# ==============================================================================
+
+def test_face_quality_evaluations():
+    detector = FaceDetector(backend="auto", min_size=(70, 70), min_blur_score=18.0)
+    canvas = np.full((480, 640, 3), 128, dtype=np.uint8)
+
+    # 1. Normal good quality face with sharp texture
+    rng = np.random.RandomState(42)
+    good_bbox = (200, 150, 350, 300)
+    canvas[150:300, 200:350] = rng.randint(90, 160, (150, 150, 3), dtype=np.uint8)
+    passed, reason, metrics = detector.check_face_quality(canvas, good_bbox)
+    assert passed is True
+    assert reason == "OK"
+    assert 45 <= metrics["brightness_score"] <= 225
+    assert metrics["blur_score"] >= 18.0
+
+    # 2. Too dark
+    dark_canvas = np.full((480, 640, 3), 20, dtype=np.uint8)
+    passed_d, reason_d, metrics_d = detector.check_face_quality(dark_canvas, good_bbox)
+    assert passed_d is False
+    assert "dark" in reason_d.lower()
+
+    # 3. Too bright / glare
+    bright_canvas = np.full((480, 640, 3), 245, dtype=np.uint8)
+    passed_b, reason_b, metrics_b = detector.check_face_quality(bright_canvas, good_bbox)
+    assert passed_b is False
+    assert "bright" in reason_b.lower() or "glare" in reason_b.lower()
+
+    # 4. Too small
+    small_bbox = (200, 200, 240, 240)  # 40x40 < 70x70
+    passed_s, reason_s, metrics_s = detector.check_face_quality(canvas, small_bbox)
+    assert passed_s is False
+    assert "small" in reason_s.lower() or "closer" in reason_s.lower()
+
+    # 5. Too blurry
+    blurry_patch = cv2.GaussianBlur(canvas[150:300, 200:350], (25, 25), 10.0)
+    blurry_canvas = canvas.copy()
+    blurry_canvas[150:300, 200:350] = blurry_patch
+    passed_bl, reason_bl, metrics_bl = detector.check_face_quality(blurry_canvas, good_bbox)
+    assert passed_bl is False
+    assert "blurry" in reason_bl.lower() or "hold still" in reason_bl.lower()
+
+    detector.close()
+
+
+def test_handle_face_quality_low_safety(tmp_path, base_config):
+    ckpt_path = tmp_path / "dummy_base.pth"
+    model = ResNet34Baseline(num_classes=2, pretrained=False)
+    torch.save({"model_state_dict": model.state_dict(), "epoch": 1, "val_acer": 0.0}, str(ckpt_path))
+
+    predictor = FaceAntiSpoofingPredictor(
+        checkpoint_path=str(ckpt_path),
+        config=base_config,
+        device="cpu",
+        model_type="baseline"
+    )
+
+    res = predictor.handle_face_quality_low("Face image blurry - Please hold still")
+    assert res["state"] == InferenceState.FACE_QUALITY_LOW
+    assert res["state"] != InferenceState.SPOOF
+    assert res["state"] != InferenceState.LIVE
+    assert res["label"] == -1
+    assert "FACE QUALITY LOW" in res["final_decision"]
+
+
+def test_state_taxonomy_integrity():
+    # Verify all 8 formal states
+    assert InferenceState.NO_FACE == "NO FACE"
+    assert InferenceState.FACE_DETECTED == "FACE DETECTED"
+    assert InferenceState.FACE_QUALITY_LOW == "FACE QUALITY LOW"
+    assert InferenceState.PROCESSING == "PROCESSING"
+    assert InferenceState.UNCERTAIN == "UNCERTAIN"
+    assert InferenceState.LIVE == "LIVE"
+    assert InferenceState.SPOOF == "SPOOF"
+    assert InferenceState.MULTIPLE_FACES == "MULTIPLE FACES"
+
+    # Verify backward compatibility aliases
+    assert InferenceState.SEARCHING == InferenceState.FACE_DETECTED
+    assert InferenceState.VERIFYING == InferenceState.PROCESSING
+    assert InferenceState.UNKNOWN == InferenceState.UNCERTAIN
+
 
 

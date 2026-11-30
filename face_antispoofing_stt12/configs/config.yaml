@@ -16,7 +16,7 @@ paths:
   checkpoints_dir: "checkpoints"
   results_dir: "results"
   logs_dir: "logs"
-  best_model_path: "checkpoints/best_baseline_model.pth"
+  best_model_path: "checkpoints/best_fusion_model.pth"
   fusion_model_path: "checkpoints/best_fusion_model.pth"
   baseline_model_path: "checkpoints/best_baseline_model.pth"
 
@@ -26,6 +26,9 @@ detector:
   min_face_size: 70    # Minimum face width/height in pixels
   smooth_boxes: true   # Temporal EMA bounding box smoothing
   attendance_mode: true # Focus on primary central face for single-person attendance
+  min_blur_score: 20.0 # Laplacian variance threshold
+  min_brightness: 45.0 # Minimum mean gray intensity (avoid underexposure)
+  max_brightness: 225.0 # Maximum mean gray intensity (avoid glare/overexposure)
 
 dataset:
   image_size: 224
