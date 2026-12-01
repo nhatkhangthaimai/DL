@@ -175,12 +175,15 @@ DL/
     │   ├── __init__.py                # Khởi tạo package
     │   ├── dataset.py                 # PyTorch Dataset, DataLoader, Class Weights
     │   ├── preprocessing.py           # Trích frame video, crop khuôn mặt, transform
-    │   ├── face_detection.py          # PittPatt .face reader & OpenCV Haar detector
+    │   ├── face_detection.py          # MediaPipe/Haar detector, landmark & quality gate
     │   ├── texture.py                 # Trích xuất Uniform LBP đa vùng (4x4 grid)
     │   ├── model.py                   # ResNet34 Baseline & ResNet34+LBP Fusion
     │   ├── metrics.py                 # APCER, BPCER, ACER, AUC, EER & biểu đồ
     │   ├── inference.py               # Bộ dự đoán và bộ lọc làm mượt temporal
-    │   └── utils.py                   # Checkpoint manager, seed, logger, meter
+    │   ├── utils.py                   # Checkpoint manager, seed, logger, meter
+    │   ├── database/                  # SQLite database & history repository
+    │   ├── services/                  # Settings, Model, Auth, History, Statistics, CameraWorker
+    │   └── ui/                        # Ứng dụng Desktop PySide6 (7 trang chức năng + Dark/Light)
     ├── scripts/
     │   ├── check_dataset.py           # Kiểm tra toàn vẹn dataset MSU-MFSD
     │   └── verify_environment.py      # Kiểm tra môi trường GPU, Python, packages
@@ -190,7 +193,9 @@ DL/
     │   ├── test_dataset.py            # Unit test dữ liệu, LBP, leakage
     │   ├── test_model.py              # Unit test mô hình, forward, backprop
     │   ├── test_metrics.py            # Unit test APCER, BPCER, ACER
-    │   └── test_inference.py          # Unit test inference engine
+    │   ├── test_inference.py          # Unit test inference engine
+    │   ├── test_detection_and_pipeline.py # Unit & integration test detector + quality + FSM
+    │   └── test_desktop_app.py        # Integration test SQLite, Services, Pipeline & PySide6 GUI
     ├── models/
     │   └── haarcascade_frontalface_default.xml # Trọng số Haar cascade cho webcam
     ├── processed/
@@ -214,11 +219,12 @@ DL/
     ├── prepare_dataset.py             # Script tiền xử lý video tự động
     ├── train.py                       # Script huấn luyện PyTorch
     ├── evaluate.py                    # Script đánh giá và đối sánh mô hình
-    ├── webcam.py                      # Demo nhận diện chống giả mạo realtime
-    ├── requirements.txt               # Danh sách thư viện tương thích Python 3.12
+    ├── webcam.py                      # Demo nhận diện chống giả mạo realtime (OpenCV CLI)
+    ├── app.py                         # Entrypoint Desktop Application (PySide6)
+    ├── requirements.txt               # Danh sách thư viện (PyTorch, OpenCV, PySide6...)
     ├── README.md                      # Báo cáo và tài liệu kỹ thuật
     ├── .gitignore
-    └── main.py                        # CLI hợp nhất toàn bộ chức năng
+    └── main.py                        # CLI hợp nhất toàn bộ chức năng + `gui`
 ```
 
 ---
@@ -375,9 +381,39 @@ Biểu đồ so sánh trực quan được xuất tự động tại:
 
 ---
 
-## 14. HƯỚNG DẪN CHẠY DEMO REALTIME WEBCAM
+## 14. HƯỚNG DẪN SỬ DỤNG DESKTOP APPLICATION (PySide6) & DEMO WEBCAM
 
-### 14.1. Khởi chạy demo (Phiên bản Tối ưu 2.0)
+### 14.0. Khởi chạy Ứng dụng Desktop (FACE ANTI-SPOOFING SYSTEM)
+
+Ứng dụng Desktop được xây dựng bằng **PySide6 + QThread + SQLite**, tách luồng camera/AI khỏi giao diện chính và tái sử dụng trực tiếp toàn bộ pipeline Deep Learning hiện có:
+
+```bash
+# Cách 1: Chạy trực tiếp file app.py
+python app.py
+
+# Cách 2: Chạy qua CLI tổng hợp
+python main.py gui
+```
+
+**Cấu hình checkpoint trước khi chạy:**
+- Đặt checkpoint vào thư mục `checkpoints/` theo cấu hình trong `configs/config.yaml`:
+  - `checkpoints/best_fusion_model.pth` (ResNet34 + LBP Texture Fusion)
+  - `checkpoints/best_baseline_model.pth` (ResNet34 Baseline)
+- Hệ thống tự động kiểm tra tính hợp lệ của từng checkpoint; chỉ những mô hình có checkpoint hợp lệ mới được phép chọn và suy luận.
+
+**Hướng dẫn nhanh các trang chức năng:**
+1. **Dashboard:** Xem trạng thái sẵn sàng của mô hình, thiết bị (`CPU`/`CUDA`), camera, biểu đồ phân bố kết quả và lịch sử gần nhất.
+2. **Live Detection:**
+   - Chọn webcam ở dropdown `Camera` (nhấn `Scan` nếu cắm thêm camera) và chọn mô hình ở `Model`.
+   - Nhấn **`Start Camera`** để bắt đầu phát hiện khuôn mặt, kiểm tra chất lượng (kích thước, độ mờ Laplacian, độ sáng), suy luận `LIVE`/`SPOOF`/`UNCERTAIN` và xác thực đa khung hình (`AUTHENTICATION SUCCESS` / `AUTHENTICATION FAILED – SPOOF DETECTED`).
+   - Nhấn **`Stop Camera`** để giải phóng webcam an toàn; **`Capture (Opt-in)`** chỉ lưu ảnh khi bạn xác nhận cho phép; **`Reset`** để xóa bộ đệm temporal.
+3. **Authentication History:** Xem nhật ký lưu cục bộ trong SQLite (`data/fas_history.db`), tìm kiếm theo ngày (`YYYY-MM-DD`), lọc theo `LIVE`/`SPOOF`/`UNCERTAIN`, xem chi tiết telemetry, xuất ra CSV hoặc xóa lịch sử có xác nhận. Mặc định **không lưu ảnh khuôn mặt thô hay video**.
+4. **Statistics & Analytics:** Lọc theo *Hôm nay / 7 ngày / 30 ngày / Tất cả*, xem biểu đồ theo ngày và phân bố kết quả (kèm lưu ý phân biệt tỷ lệ dự đoán với Accuracy có Ground Truth).
+5. **Model Information:** Kiểm tra kiến trúc, dataset `MSU-MFSD`, input size, class mapping (`0: LIVE, 1: SPOOF`), preprocessing, ngưỡng calibrated và chuyển đổi qua lại giữa các mô hình hợp lệ.
+6. **Settings:** Lưu cấu hình camera, model, độ phân giải (`640x480`, `1280x720`, `1920x1080`), hiển thị FPS, giao diện **Dark/Light**, thư mục lưu SQLite và số frame ổn định (ngưỡng calibrated trong `configs/config.yaml` được khóa ở chế độ chỉ đọc).
+7. **About Project:** Thông tin tổng quan đề tài, công nghệ và phạm vi Liveness Authentication.
+
+### 14.1. Khởi chạy demo (OpenCV CLI - Phiên bản Tối ưu 2.0)
 Hệ thống cung cấp giao diện webcam chuyên nghiệp cho kịch bản điểm danh trường học/doanh nghiệp:
 
 ```bash
@@ -512,6 +548,11 @@ Chi tiết xem tại tài liệu [`scripts/fine_tune_guide.md`](scripts/fine_tun
    - Thử đổi camera index bằng cờ `--camera 1`.
 3. **Lỗi `ModuleNotFoundError`:**
    - Chạy lệnh `python scripts/verify_environment.py` để phát hiện và cài đặt gói còn thiếu.
+   - Nếu thiếu `PySide6` khi chạy giao diện Desktop: `python -m pip install -r requirements.txt`.
+4. **Không chuyển được sang mô hình Baseline/Fusion trong Desktop App:**
+   - Kiểm tra mục **Model Information** xem file `checkpoints/best_baseline_model.pth` hoặc `checkpoints/best_fusion_model.pth` đã tồn tại và hợp lệ chưa, sau đó nhấn **Rescan Checkpoints**.
+5. **Ứng dụng báo không tìm thấy `mediapipe`:**
+   - Trên một số phiên bản Python mới (như Python 3.13), `FaceDetector` tự động chuyển sang backend **OpenCV Haar Cascade** cùng các bộ lọc hình học, độ mờ và độ sáng để đảm bảo hoạt động ổn định.
 
 ---
 

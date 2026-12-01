@@ -15,18 +15,22 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  python main.py gui                     # Launch PySide6 Desktop Application
   python main.py check                   # Verify environment and audit raw dataset
   python main.py prepare --frames 12     # Preprocess MSU-MFSD videos into face crops
   python main.py train --model fusion    # Train ResNet34 + LBP fusion model
   python main.py train --model baseline  # Train ResNet34 baseline model
   python main.py evaluate --model fusion # Evaluate model on test set
   python main.py compare                 # Run comparison between Baseline and Fusion
-  python main.py demo --camera 0         # Launch real-time webcam demo
+  python main.py demo --camera 0         # Launch real-time OpenCV webcam demo
   python main.py test                    # Run pytest suite
         """
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
+
+    # 0. Desktop GUI
+    subparsers.add_parser("gui", help="Launch PySide6 Desktop Application")
 
     # 1. Check
     check_parser = subparsers.add_parser("check", help="Verify environment & audit dataset")
@@ -75,7 +79,11 @@ Examples:
         parser.print_help()
         sys.exit(0)
 
-    if args.command == "check":
+    if args.command == "gui":
+        from app import launch_desktop_app
+        sys.exit(launch_desktop_app())
+
+    elif args.command == "check":
         from scripts.verify_environment import check_environment
         from scripts.check_dataset import audit_msu_mfsd
         print("\n>>> Step 1: Environment Check")

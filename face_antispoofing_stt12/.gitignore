@@ -24,6 +24,9 @@ results/*.png
 results/*.csv
 results/*.json
 logs/*.log
+data/*.db
+data/*.db-journal
+configs/app_settings.json
 
 # IDE & OS
 .vscode/
