@@ -12,6 +12,7 @@ project:
 
 paths:
   raw_dataset_dir: "../MSU-MFSD"
+  lcc_fasd_dir: "../LCC_FASD"
   processed_dir: "processed"
   checkpoints_dir: "checkpoints"
   results_dir: "results"
@@ -61,10 +62,10 @@ model:
 
 training:
   epochs: 20
-  batch_size: 16
+  batch_size: 32
   learning_rate: 0.0001
   backbone_lr: 0.00002
-  weight_decay: 0.0001
+  weight_decay: 0.0005
   optimizer: "adamw"
   lr_scheduler: "cosine"
   early_stopping_patience: 6
@@ -75,13 +76,13 @@ inference:
   threshold_live: 0.38 # Prob(Spoof) <= 0.38 is classified as LIVE (Live Prob >= 62%)
   threshold_spoof: 0.55 # Prob(Spoof) >= 0.55 is classified as SPOOF
   # Zone between 0.38 and 0.55 is UNKNOWN / VERIFYING uncertainty band
-  # Calibrated on Validation Set:
+  # Calibrated on Combined Validation Set (N=1046, 22 unseen subjects):
   baseline:
-    threshold_live: 0.380
-    threshold_spoof: 0.540
+    threshold_live: 0.105
+    threshold_spoof: 0.770
   fusion:
-    threshold_live: 0.195
-    threshold_spoof: 0.385
+    threshold_live: 0.225
+    threshold_spoof: 0.545
   smooth_window: 7 # Moving window filter for temporal stability
   confirm_frames: 4 # Number of consecutive frames needed to confirm a decision
   hysteresis_frames: 4 # Number of consecutive counter-frames required to switch states

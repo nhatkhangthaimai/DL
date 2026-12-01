@@ -144,6 +144,7 @@ def create_dataloaders(
         train_dataset,
         batch_size=batch_size,
         shuffle=True,
+        drop_last=len(train_dataset) > batch_size,
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available()
     )

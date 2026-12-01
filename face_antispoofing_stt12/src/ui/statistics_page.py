@@ -76,7 +76,7 @@ class StatisticsPage(QWidget):
             "<b>Scientific Notice:</b> The metrics below reflect recorded prediction history only. "
             "LIVE/SPOOF ratios are NOT system Accuracy without Ground Truth labels. "
             "Standard biometric metrics (Accuracy, Precision, Recall, F1, APCER, BPCER, ACER) "
-            "apply strictly to labeled benchmark evaluations (e.g., MSU-MFSD test split)."
+            "apply strictly to labeled benchmark evaluations (e.g., MSU-MFSD + LCC-FASD test splits — see Model Information)."
         )
         lbl_disc.setWordWrap(True)
         dl.addWidget(lbl_disc)

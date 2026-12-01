@@ -85,9 +85,9 @@ class AboutPage(QWidget):
             ),
             (
                 "Dataset & Evaluation Standard",
-                "• Primary Dataset: MSU-MFSD (MSU Mobile Face Spoofing Database)\n"
-                "• Attack Types Covered: Printed Photo Attack, Phone Replay Video, Tablet HD Replay Video\n"
-                "• Evaluation Protocol: Subject-disjoint train/val/test split with ISO/IEC 30107-3 PAD metrics (APCER, BPCER, ACER, AUC, EER)",
+                "• Combined Dataset: MSU-MFSD + LCC-FASD Multi-Domain Training & Evaluation (9,822 aligned face crops)\n"
+                "• Attack Types Covered: Printed Photo Attack, Modern Phone/Laptop Screen Replay, Tablet HD Replay Video\n"
+                "• Evaluation Protocol: Subject-disjoint train/val/test split (zero identity leakage) with ISO/IEC 30107-3 PAD metrics (APCER, BPCER, ACER, AUC, EER)",
             ),
             (
                 "Supported Deep Learning Models",

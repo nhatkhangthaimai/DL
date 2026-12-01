@@ -97,7 +97,7 @@ def run_webcam(
     checkpoint_path: Optional[str] = None,
     config_path: str = "configs/config.yaml",
     camera_id: int = 0,
-    model_type: str = "baseline",
+    model_type: str = "fusion",
     detector_backend: str = "auto",
     attendance_mode: bool = True,
     show_debug_hud: bool = False
@@ -538,7 +538,7 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=str, default=None, help="Model checkpoint path")
     parser.add_argument("--config", type=str, default="configs/config.yaml", help="Config file path")
     parser.add_argument("--camera", type=str, default="0", help="Webcam device ID (0, 1) or IP stream URL (e.g. http://192.168.1.50:8080/video)")
-    parser.add_argument("--model", type=str, default="baseline", choices=["fusion", "baseline"], help="Model type (default: baseline)")
+    parser.add_argument("--model", type=str, default="fusion", choices=["fusion", "baseline"], help="Model type (default: fusion)")
     parser.add_argument("--detector", type=str, default="auto", choices=["auto", "mediapipe", "haar"], help="Face detector backend")
     parser.add_argument("--multi-face", action="store_true", help="Disable single-person attendance constraint to detect multiple faces")
     parser.add_argument("--debug", action="store_true", help="Start with Deep Debug HUD visible")

@@ -417,17 +417,22 @@ python main.py gui
 Hệ thống cung cấp giao diện webcam chuyên nghiệp cho kịch bản điểm danh trường học/doanh nghiệp:
 
 ```bash
-# Chạy mô hình Baseline ResNet34 (Khuyên dùng - APCER 4.31%)
-python webcam.py --model baseline
-
-# Chạy mô hình ResNet34 + LBP Fusion
+# Chạy mô hình ResNet34 + LBP Fusion (MÔ HÌNH CHÍNH ĐỀ XUẤT - Khuyên dùng)
+python main.py demo
+# hoặc:
 python webcam.py --model fusion
 
+# Chạy mô hình Baseline ResNet34 (Dùng để đối chiếu, so sánh hiện tượng Domain Shift)
+python webcam.py --model baseline
+
+# Chạy trên máy không có camera bằng video file offline (.mp4, .mov, .avi)
+python main.py demo --camera "path/to/test_video.mp4"
+
 # Chạy với IP Camera / Điện thoại kết nối qua Wi-Fi
-python webcam.py --camera "http://192.168.1.50:8080/video" --model baseline
+python webcam.py --camera "http://192.168.1.50:8080/video" --model fusion
 
 # Khởi động trực tiếp cùng bảng thông số Deep Debug HUD
-python webcam.py --model baseline --debug
+python webcam.py --model fusion --debug
 ```
 
 ### 14.2. Các tính năng nâng cao trong phiên bản 2.0:

@@ -66,9 +66,9 @@ Examples:
     # 6. Demo
     demo_parser = subparsers.add_parser("demo", help="Run webcam live demo, video stream, or offline video file")
     demo_parser.add_argument("--config", type=str, default="configs/config.yaml")
-    demo_parser.add_argument("--checkpoint", type=str, default="checkpoints/best_baseline_model.pth")
+    demo_parser.add_argument("--checkpoint", type=str, default=None)
     demo_parser.add_argument("--camera", type=str, default="0", help="Camera index (0, 1), IP stream URL, or Video File path (.mp4, .mov)")
-    demo_parser.add_argument("--model", type=str, default="baseline")
+    demo_parser.add_argument("--model", type=str, default="fusion", choices=["fusion", "baseline"])
 
     # 7. Test
     test_parser = subparsers.add_parser("test", help="Run pytest unit & integration tests")

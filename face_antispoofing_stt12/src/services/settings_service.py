@@ -7,7 +7,7 @@ while keeping calibrated thresholds in `configs/config.yaml` read-only and intac
 import copy
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from src.utils import load_config
 
@@ -28,11 +28,11 @@ class SettingsService:
 
     def __init__(
         self,
-        settings_path: str | Path = DEFAULT_SETTINGS_PATH,
-        config_path: str | Path = DEFAULT_CONFIG_PATH,
+        settings_path: Optional[str | Path] = None,
+        config_path: Optional[str | Path] = None,
     ):
-        self.settings_path = Path(settings_path)
-        self.config_path = Path(config_path)
+        self.settings_path = Path(settings_path) if settings_path is not None else DEFAULT_SETTINGS_PATH
+        self.config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
         self.base_config = load_config(str(self.config_path))
         self.defaults = self._build_defaults()
         self.settings = self.load()

@@ -163,6 +163,7 @@ class MainWindow(QMainWindow):
         dash.start_camera_requested.connect(self._quick_start_from_dashboard)
 
         live.start_camera_clicked.connect(self.start_camera)
+        live.start_video_clicked.connect(self.start_video_file)
         live.stop_camera_clicked.connect(self.stop_camera)
         live.capture_clicked.connect(self._capture_opt_in_snapshot)
         live.reset_clicked.connect(self._reset_live_state)
@@ -291,8 +292,29 @@ class MainWindow(QMainWindow):
         self._sync_all_views()
 
     def start_camera(self, camera_index: Optional[int] = None) -> None:
+        idx = int(camera_index if camera_index is not None else self.settings_service.get("camera_index", 0))
+        cur = self.settings_service.get_all()
+        cur["camera_index"] = idx
+        self.settings_service.save(cur)
+        self._start_worker(camera_index=idx, status_text=f"Connecting to Camera {idx}...")
+
+    def start_video_file(self, video_path: str) -> None:
+        if not video_path:
+            return
+        filename = video_path.replace("\\", "/").rsplit("/", 1)[-1]
+        self._start_worker(
+            video_path=video_path,
+            status_text=f"Opening video: {filename}...",
+        )
+
+    def _start_worker(
+        self,
+        camera_index: int = 0,
+        video_path: Optional[str] = None,
+        status_text: str = "",
+    ) -> None:
         if self.camera_worker is not None and self.camera_worker.isRunning():
-            return  # Prevent duplicate camera instances
+            return  # Prevent duplicate active input workers
 
         if not self.model_service.is_loaded:
             QMessageBox.warning(
@@ -303,22 +325,18 @@ class MainWindow(QMainWindow):
             )
             return
 
-        idx = int(camera_index if camera_index is not None else self.settings_service.get("camera_index", 0))
-        cur = self.settings_service.get_all()
-        cur["camera_index"] = idx
-        self.settings_service.save(cur)
-
         spec = self.model_service.get_active_spec()
         disp_name = spec.display_name if spec else "Unknown"
 
         worker = CameraWorker(
             config=self.settings_service.base_config,
-            camera_index=idx,
+            camera_index=int(camera_index),
             width=int(self.settings_service.get("camera_width", 1280)),
             height=int(self.settings_service.get("camera_height", 720)),
             min_stable_frames=int(self.settings_service.get("min_stable_frames", 4)),
             show_fps=bool(self.settings_service.get("show_fps", True)),
             show_debug_overlay=bool(self.settings_service.get("show_debug_overlay", False)),
+            video_path=video_path,
             parent=self,
         )
         worker.set_predictor(self.model_service.predictor, disp_name)
@@ -329,7 +347,7 @@ class MainWindow(QMainWindow):
 
         self.camera_worker = worker
         live: LiveDetectionPage = self.pages["live"]  # type: ignore
-        live.set_camera_running(True, f"Connecting to Camera {idx}...")
+        live.set_camera_running(True, status_text or f"Connecting to Camera {camera_index}...")
         worker.start()
 
     def stop_camera(self) -> None:
@@ -450,7 +468,9 @@ class MainWindow(QMainWindow):
         is_loaded = self.model_service.is_loaded
         device_str = str(self.model_service.predictor.device).upper() if self.model_service.predictor else "N/A"
         th_txt = (
-            f"Live<= {spec.thresholds['threshold_live']:.3f} | Spoof>= {spec.thresholds['threshold_spoof']:.3f}"
+            f"Live >= {1.0 - spec.thresholds['threshold_live']:.3f} "
+            f"(Spoof <= {spec.thresholds['threshold_live']:.3f}) | "
+            f"Spoof >= {spec.thresholds['threshold_spoof']:.3f}"
             if spec
             else "-"
         )
@@ -502,12 +522,14 @@ class MainWindow(QMainWindow):
 
     def _refresh_model_ui(self) -> None:
         specs = self.model_service.refresh_specs()
+        benchmark = self.model_service.get_benchmark_summary()
         minfo: ModelInfoPage = self.pages["model_info"]  # type: ignore
         minfo.update_state(
             specs=specs,
             active_model_type=self.model_service.active_model_type,
             is_loaded=self.model_service.is_loaded,
             load_error=self.model_service.load_error,
+            benchmark=benchmark,
         )
         live: LiveDetectionPage = self.pages["live"]  # type: ignore
         live.populate_models(specs, self.model_service.active_model_type)

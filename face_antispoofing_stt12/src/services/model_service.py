@@ -4,9 +4,12 @@ Validates checkpoint files, architectures, preprocessing, and class mappings
 before allowing inference. Never generates fake weights or alters architectures.
 """
 
+import csv
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+import pandas as pd
 import torch
 
 from src.inference import FaceAntiSpoofingPredictor
@@ -84,11 +87,151 @@ class ModelService:
         except Exception as exc:
             return False, f"Checkpoint validation failed: {exc}", {}
 
+    def _resolve_dataset_summary(self) -> str:
+        """Summarizes active configured/preprocessed dataset(s) without inventing figures."""
+        processed_rel = self.config.get("paths", {}).get("processed_dir", "processed")
+        meta_path = Path(processed_rel)
+        if not meta_path.is_absolute():
+            meta_path = self.project_root / meta_path
+        meta_csv = meta_path / "metadata.csv"
+
+        if meta_csv.exists():
+            try:
+                df = pd.read_csv(meta_csv, usecols=lambda c: c in {"split", "dataset_source", "subject_id"})
+                total = len(df)
+                sources = set()
+                if "dataset_source" in df.columns:
+                    raw_src = set(df["dataset_source"].dropna().astype(str).unique())
+                    if "msu_mfsd" in raw_src:
+                        sources.add("MSU-MFSD")
+                    if "lcc_fasd" in raw_src:
+                        sources.add("LCC-FASD")
+                src_label = " + ".join(sorted(sources, reverse=True)) if sources else "MSU-MFSD"
+                split_counts = df["split"].value_counts().to_dict() if "split" in df.columns else {}
+                tr = int(split_counts.get("train", 0))
+                va = int(split_counts.get("val", 0))
+                te = int(split_counts.get("test", 0))
+                return f"{src_label} ({total:,} frames: {tr:,} train / {va:,} val / {te:,} test)"
+            except Exception:
+                pass
+
+        lcc_cfg = self.config.get("paths", {}).get("lcc_fasd_dir")
+        if lcc_cfg:
+            lcc_p = Path(lcc_cfg) if Path(lcc_cfg).is_absolute() else (self.project_root / lcc_cfg)
+            if lcc_p.exists():
+                return "MSU-MFSD + LCC-FASD (Combined Multi-Domain FAS Dataset)"
+        return "MSU-MFSD (MSU Mobile Face Spoofing Database)"
+
+    def get_benchmark_summary(self) -> Dict[str, Any]:
+        """
+        Loads verified ISO/IEC 30107-3 evaluation metrics and validation calibration
+        figures from results/ artifacts if present on disk. Returns empty dicts if absent.
+        """
+        res_rel = self.config.get("paths", {}).get("results_dir", "results")
+        res_dir = Path(res_rel) if Path(res_rel).is_absolute() else (self.project_root / res_rel)
+
+        models_data: Dict[str, Dict[str, Any]] = {}
+        cal_data: Dict[str, Any] = {}
+        cal_path = res_dir / "threshold_calibration.json"
+        if cal_path.exists():
+            try:
+                with open(cal_path, "r", encoding="utf-8") as f:
+                    cal_data = json.load(f)
+            except Exception:
+                cal_data = {}
+
+        # Optional CSV fallback for frame metrics
+        csv_rows: Dict[str, Dict[str, str]] = {}
+        comp_csv = res_dir / "model_comparison.csv"
+        if comp_csv.exists():
+            try:
+                with open(comp_csv, "r", encoding="utf-8") as f:
+                    for row in csv.DictReader(f):
+                        m_name = str(row.get("Model", "")).lower()
+                        key = "fusion" if "fusion" in m_name else ("baseline" if "baseline" in m_name else "")
+                        if key:
+                            csv_rows[key] = row
+            except Exception:
+                pass
+
+        for m_type in ("baseline", "fusion"):
+            entry: Dict[str, Any] = {}
+            metrics_path = res_dir / f"metrics_{m_type}_test.json"
+            if metrics_path.exists():
+                try:
+                    with open(metrics_path, "r", encoding="utf-8") as f:
+                        bundle = json.load(f)
+                    fm = bundle.get("frame_metrics", {})
+                    vm = bundle.get("video_metrics", {})
+                    entry.update({
+                        "accuracy": float(fm.get("accuracy", 0.0)),
+                        "precision": float(fm.get("precision", 0.0)),
+                        "recall": float(fm.get("recall", 0.0)),
+                        "f1_score": float(fm.get("f1_score", 0.0)),
+                        "apcer": float(fm.get("apcer", 0.0)),
+                        "bpcer": float(fm.get("bpcer", 0.0)),
+                        "acer": float(fm.get("acer", 0.0)),
+                        "auc": float(fm.get("auc", 0.0)),
+                        "eer": float(fm.get("eer", 0.0)),
+                        "total_samples": int(fm.get("total_samples", 0)),
+                        "eval_threshold": float(bundle.get("threshold", 0.5)),
+                        "video_accuracy": float(vm.get("accuracy", 0.0)) if vm else None,
+                        "video_apcer": float(vm.get("apcer", 0.0)) if vm else None,
+                        "video_acer": float(vm.get("acer", 0.0)) if vm else None,
+                        "total_videos": int(vm.get("total_videos", 0)) if vm else 0,
+                    })
+                except Exception:
+                    pass
+            elif m_type in csv_rows:
+                row = csv_rows[m_type]
+                try:
+                    entry.update({
+                        "accuracy": float(row.get("Accuracy", 0.0)),
+                        "precision": float(row.get("Precision", 0.0)),
+                        "recall": float(row.get("Recall", 0.0)),
+                        "f1_score": float(row.get("F1-Score", 0.0)),
+                        "apcer": float(row.get("APCER", 0.0)),
+                        "bpcer": float(row.get("BPCER", 0.0)),
+                        "acer": float(row.get("ACER", 0.0)),
+                        "auc": float(row.get("AUC", 0.0)),
+                    })
+                except Exception:
+                    pass
+
+            if m_type in cal_data:
+                cal = cal_data[m_type]
+                entry["val_eer"] = float(cal.get("eer", 0.0))
+                entry["val_min_acer"] = float(cal.get("min_acer", 0.0))
+                entry["val_auc"] = float(cal.get("auc", 0.0))
+                entry["val_samples"] = int(cal.get("num_val_frames", 0))
+
+            rw_path = res_dir / f"realworld_eval_{m_type}.json"
+            if rw_path.exists():
+                try:
+                    with open(rw_path, "r", encoding="utf-8") as f:
+                        rw = json.load(f)
+                    entry["realworld_accuracy_pct"] = float(rw.get("overall_accuracy", 0.0))
+                    entry["realworld_apcer_pct"] = float(rw.get("apcer_pct", 0.0))
+                    entry["realworld_bpcer_pct"] = float(rw.get("bpcer_pct", 0.0))
+                    entry["realworld_samples"] = int(rw.get("total_tested_samples", 0))
+                except Exception:
+                    pass
+
+            if entry:
+                models_data[m_type] = entry
+
+        return {
+            "dataset_summary": self._resolve_dataset_summary(),
+            "models": models_data,
+            "has_benchmark": any("accuracy" in v for v in models_data.values()),
+        }
+
     def refresh_specs(self) -> Dict[str, ModelSpec]:
         """Scans and validates both supported architectures against local checkpoints."""
         inf_cfg = self.config.get("inference", {})
         img_sz = int(self.config.get("dataset", {}).get("image_size", 224))
         lbp_dim = int(self.config.get("model", {}).get("lbp_feature_dim", 944))
+        dataset_summary = self._resolve_dataset_summary()
 
         definitions = [
             (
@@ -120,7 +263,7 @@ class ModelService:
                 model_type=m_type,
                 display_name=disp_name,
                 architecture=arch_desc,
-                dataset="MSU-MFSD (MSU Mobile Face Spoofing Database)",
+                dataset=dataset_summary,
                 checkpoint_path=ckpt_path,
                 input_spec=input_spec,
                 num_classes=int(self.config.get("model", {}).get("num_classes", 2)),

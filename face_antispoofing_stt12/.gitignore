@@ -15,6 +15,7 @@ ENV/
 
 # Data & Large Artifacts
 # Note: Keep placeholder directories but ignore large generated content
+backups/msu_only/
 processed/*.jpg
 processed/*.png
 checkpoints/*.pth

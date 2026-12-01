@@ -6,8 +6,10 @@ Frame Pipeline, and PySide6 MainWindow navigation & controls.
 
 import csv
 import os
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
+import cv2
 import numpy as np
 import pytest
 import torch
@@ -17,7 +19,7 @@ from src.face_detection import DetectedFace, FaceDetector
 from src.inference import InferenceState
 from src.model import ResNet34Baseline, ResNet34LBPFusion
 from src.services.authentication_service import AuthenticationService
-from src.services.camera_worker import process_frame_pipeline
+from src.services.camera_worker import CameraWorker, process_frame_pipeline
 from src.services.history_service import HistoryService
 from src.services.model_service import ModelService
 from src.services.settings_service import SettingsService
@@ -354,5 +356,91 @@ def test_pyside6_main_window_offscreen(tmp_path, monkeypatch):
     window._refresh_statistics_page()
     assert window.pages["statistics"].card_total.value_label.text() == "1"
 
+    # Verify offline Test Video button, Model Info benchmark card, and Settings threshold copy
+    live_page = window.pages["live"]
+    assert hasattr(live_page, "btn_test_video")
+    assert live_page.btn_test_video.isEnabled()
+
+    minfo_page = window.pages["model_info"]
+    bench = window.model_service.get_benchmark_summary()
+    if bench.get("has_benchmark"):
+        assert minfo_page.bench_table.rowCount() >= 8
+    else:
+        assert minfo_page.bench_table.rowCount() == 1
+
+    # Verify ModelInfoPage handles missing benchmark gracefully too
+    minfo_page.update_state(
+        specs=window.model_service.get_specs(),
+        active_model_type=window.model_service.active_model_type,
+        is_loaded=window.model_service.is_loaded,
+        load_error=window.model_service.load_error,
+        benchmark={"has_benchmark": False, "models": {}, "dataset_summary": "Fallback"},
+    )
+    assert minfo_page.bench_table.item(0, 1).text() == "Not evaluated yet"
+
+    assert "LIVE >=" in window.pages["settings"].lbl_thresholds_ro.text()
+
     window.close()
     app.processEvents()
+
+
+def test_model_service_benchmark_and_dataset_summary(tmp_path):
+    cfg = load_config(str(PROJECT_ROOT / "configs" / "config.yaml"))
+
+    # Empty project root should fall back gracefully without crashing
+    empty_svc = ModelService(cfg, project_root=tmp_path)
+    empty_bench = empty_svc.get_benchmark_summary()
+    assert empty_bench["has_benchmark"] is False
+    assert empty_bench["models"] == {}
+    assert "MSU-MFSD" in empty_bench["dataset_summary"]
+
+    # Local project root should load real benchmark summary when results exist
+    local_svc = ModelService(cfg, project_root=PROJECT_ROOT)
+    local_specs = local_svc.refresh_specs()
+    assert "baseline" in local_specs and "fusion" in local_specs
+    local_bench = local_svc.get_benchmark_summary()
+    assert "dataset_summary" in local_bench
+    if (PROJECT_ROOT / "results" / "metrics_fusion_test.json").exists():
+        assert local_bench["has_benchmark"] is True
+        assert "fusion" in local_bench["models"]
+        assert 0.0 < local_bench["models"]["fusion"]["accuracy"] <= 1.0
+
+
+def test_camera_worker_offline_video_playback(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    cfg = load_config(str(PROJECT_ROOT / "configs" / "config.yaml"))
+
+    video_path = tmp_path / "sample_test.mp4"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (160, 120))
+    if not writer.isOpened():
+        video_path = tmp_path / "sample_test.avi"
+        writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 30.0, (160, 120))
+    assert writer.isOpened()
+
+    for idx in range(10):
+        frame = np.full((120, 160, 3), 60 + idx * 10, dtype=np.uint8)
+        writer.write(frame)
+    writer.release()
+
+    worker = CameraWorker(cfg, video_path=str(video_path), show_fps=False)
+    received_frames = []
+    statuses = []
+    worker.frame_ready.connect(lambda qimg, tel: received_frames.append((qimg.width(), qimg.height(), tel)))
+    worker.camera_status_changed.connect(lambda code, msg: statuses.append((code, msg)))
+
+    try:
+        worker.start()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and len(received_frames) < 3:
+            app.processEvents()
+            time.sleep(0.02)
+    finally:
+        worker.stop()
+        worker.wait(4000)
+        app.processEvents()
+
+    assert len(received_frames) >= 2
+    assert any(code == "ACTIVE" and "Playing Video:" in msg for code, msg in statuses)

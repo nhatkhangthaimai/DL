@@ -10,6 +10,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -28,6 +29,7 @@ class LiveDetectionPage(QWidget):
     """Main real-time inference and liveness authentication workspace."""
 
     start_camera_clicked = Signal(int)
+    start_video_clicked = Signal(str)
     stop_camera_clicked = Signal()
     capture_clicked = Signal()
     reset_clicked = Signal()
@@ -55,57 +57,70 @@ class LiveDetectionPage(QWidget):
             )
         )
 
-        # Controls Toolbar Card
+        # Controls Toolbar Card (2 responsive rows to prevent dropdown/checkbox overlap)
         toolbar = QFrame()
         toolbar.setObjectName("Card")
-        tb_layout = QHBoxLayout(toolbar)
-        tb_layout.setContentsMargins(14, 10, 14, 10)
-        tb_layout.setSpacing(10)
+        tb_root = QVBoxLayout(toolbar)
+        tb_root.setContentsMargins(14, 10, 14, 10)
+        tb_root.setSpacing(8)
 
-        tb_layout.addWidget(QLabel("Camera:"))
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
+        row1.addWidget(QLabel("Camera:"))
         self.combo_camera = QComboBox()
-        self.combo_camera.setMinimumWidth(160)
-        tb_layout.addWidget(self.combo_camera)
+        self.combo_camera.setMinimumWidth(180)
+        row1.addWidget(self.combo_camera)
 
         self.btn_scan = QPushButton("Scan")
         self.btn_scan.setToolTip("Scan connected webcams")
         self.btn_scan.clicked.connect(self.scan_cameras_clicked.emit)
-        tb_layout.addWidget(self.btn_scan)
+        row1.addWidget(self.btn_scan)
 
-        tb_layout.addSpacing(8)
-        tb_layout.addWidget(QLabel("Model:"))
+        row1.addSpacing(8)
+        row1.addWidget(QLabel("Model:"))
         self.combo_model = QComboBox()
-        self.combo_model.setMinimumWidth(210)
+        self.combo_model.setMinimumWidth(260)
+        self.combo_model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.combo_model.currentIndexChanged.connect(self._on_model_combo_changed)
-        tb_layout.addWidget(self.combo_model)
+        row1.addWidget(self.combo_model)
 
-        tb_layout.addStretch()
-
+        row1.addStretch()
         self.chk_debug = QCheckBox("Debug HUD")
         self.chk_debug.toggled.connect(self.debug_overlay_toggled.emit)
-        tb_layout.addWidget(self.chk_debug)
+        row1.addWidget(self.chk_debug)
 
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
         self.btn_start = QPushButton("Start Camera")
         self.btn_start.setObjectName("SuccessButton")
         self.btn_start.clicked.connect(self._emit_start)
-        tb_layout.addWidget(self.btn_start)
+        row2.addWidget(self.btn_start)
 
         self.btn_stop = QPushButton("Stop Camera")
         self.btn_stop.setObjectName("DangerButton")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop_camera_clicked.emit)
-        tb_layout.addWidget(self.btn_stop)
+        row2.addWidget(self.btn_stop)
+
+        self.btn_test_video = QPushButton("Test Video...")
+        self.btn_test_video.setToolTip("Test anti-spoofing inference on an offline video file (.mp4, .mov, .avi)")
+        self.btn_test_video.clicked.connect(self._on_test_video_clicked)
+        row2.addWidget(self.btn_test_video)
 
         self.btn_capture = QPushButton("Capture (Opt-in)")
         self.btn_capture.setEnabled(False)
         self.btn_capture.setToolTip("Save current frame only when explicitly requested by user")
         self.btn_capture.clicked.connect(self.capture_clicked.emit)
-        tb_layout.addWidget(self.btn_capture)
+        row2.addWidget(self.btn_capture)
 
         self.btn_reset = QPushButton("Reset")
         self.btn_reset.setEnabled(False)
         self.btn_reset.clicked.connect(self.reset_clicked.emit)
-        tb_layout.addWidget(self.btn_reset)
+        row2.addWidget(self.btn_reset)
+        row2.addStretch()
+
+        tb_root.addLayout(row1)
+        tb_root.addLayout(row2)
 
         root.addWidget(toolbar)
 
@@ -286,6 +301,16 @@ class LiveDetectionPage(QWidget):
             cam_idx = 0
         self.start_camera_clicked.emit(int(cam_idx))
 
+    def _on_test_video_clicked(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Video File for Liveness Testing",
+            "",
+            "Video Files (*.mp4 *.mov *.avi *.mkv *.webm);;All Files (*)",
+        )
+        if file_path:
+            self.start_video_clicked.emit(file_path)
+
     def _on_model_combo_changed(self, idx: int) -> None:
         if idx < 0:
             return
@@ -326,13 +351,14 @@ class LiveDetectionPage(QWidget):
     def set_camera_running(self, running: bool, status_text: str = "") -> None:
         self._camera_running = running
         self.btn_start.setEnabled(not running)
+        self.btn_test_video.setEnabled(not running)
         self.btn_stop.setEnabled(running)
         self.btn_capture.setEnabled(running)
         self.btn_reset.setEnabled(running)
         self.btn_scan.setEnabled(not running)
         self.combo_camera.setEnabled(not running)
         if status_text:
-            self.lbl_cam_status.setText(f"Camera Status: {status_text}")
+            self.lbl_cam_status.setText(f"Input Status: {status_text}")
         if not running:
             self.viewport.clear_frame()
             self.reset_telemetry_display()
@@ -418,7 +444,7 @@ class LiveDetectionPage(QWidget):
         self.lbl_model_used.setText(str(telemetry.get("model_display_name", "-")))
         self.lbl_latency.setText(f"{float(telemetry.get('inference_latency_ms', 0.0)):.2f} ms")
         self.lbl_thresholds.setText(
-            f"Live<= {telemetry.get('threshold_live', 0):.3f} | Spoof>= {telemetry.get('threshold_spoof', 0):.3f}"
+            f"Live >= {telemetry.get('threshold_live', 0):.3f} | Spoof >= {telemetry.get('threshold_spoof', 0):.3f}"
         )
 
         self.lbl_det_backend.setText(str(telemetry.get("detector_backend", "-")).upper())

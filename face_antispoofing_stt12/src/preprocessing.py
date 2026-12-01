@@ -26,7 +26,7 @@ def get_image_transforms(image_size: int = 224, is_train: bool = True):
         return transforms.Compose([
             transforms.ToPILImage(),
             transforms.RandomHorizontalFlip(p=0.5),
-            transforms.ColorJitter(brightness=0.1, contrast=0.1),
+            transforms.ColorJitter(brightness=0.20, contrast=0.20, saturation=0.15, hue=0.04),
             transforms.ToTensor(),
             transforms.Normalize(mean=mean, std=std)
         ])

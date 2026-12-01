@@ -204,8 +204,8 @@ class SettingsPage(QWidget):
             th = self._specs[m_type].thresholds
             self.lbl_thresholds_ro.setText(
                 f"Model: {self._specs[m_type].display_name} | "
-                f"LIVE Threshold (Spoof <= {th['threshold_live']:.3f}) | "
-                f"SPOOF Threshold (Spoof >= {th['threshold_spoof']:.3f}) | "
+                f"LIVE >= {1.0 - th['threshold_live']:.3f} (Spoof <= {th['threshold_live']:.3f}) | "
+                f"SPOOF >= {th['threshold_spoof']:.3f} | "
                 f"Nominal: {th['threshold_nominal']:.2f}"
             )
         else:

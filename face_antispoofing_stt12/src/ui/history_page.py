@@ -92,50 +92,57 @@ class HistoryPage(QWidget):
             )
         )
 
-        # Filter & Action Toolbar
+        # Filter & Action Toolbar (2-row responsive layout)
         filter_card = QFrame()
         filter_card.setObjectName("Card")
-        fl = QHBoxLayout(filter_card)
+        fl = QVBoxLayout(filter_card)
         fl.setContentsMargins(14, 10, 14, 10)
-        fl.setSpacing(10)
+        fl.setSpacing(8)
 
-        fl.addWidget(QLabel("Date (YYYY-MM-DD):"))
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
+        row1.addWidget(QLabel("Date (YYYY-MM-DD):"))
         self.input_date = QLineEdit()
         self.input_date.setPlaceholderText("e.g. 2026-12-01")
         self.input_date.setMaximumWidth(160)
         self.input_date.textChanged.connect(lambda _: self.refresh_requested.emit())
-        fl.addWidget(self.input_date)
+        row1.addWidget(self.input_date)
 
-        fl.addWidget(QLabel("Filter Result:"))
+        row1.addWidget(QLabel("Filter Result:"))
         self.combo_filter = QComboBox()
         self.combo_filter.addItems(["ALL", "LIVE", "SPOOF", "UNCERTAIN"])
         self.combo_filter.currentIndexChanged.connect(lambda _: self.refresh_requested.emit())
-        fl.addWidget(self.combo_filter)
+        row1.addWidget(self.combo_filter)
 
         self.btn_sort = QPushButton("Sort: Newest First")
         self.btn_sort.clicked.connect(self._toggle_sort)
-        fl.addWidget(self.btn_sort)
+        row1.addWidget(self.btn_sort)
 
         self.btn_refresh = QPushButton("Refresh")
         self.btn_refresh.clicked.connect(self.refresh_requested.emit)
-        fl.addWidget(self.btn_refresh)
+        row1.addWidget(self.btn_refresh)
+        row1.addStretch()
 
-        fl.addStretch()
-
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
         self.btn_details = QPushButton("View Details")
         self.btn_details.setEnabled(False)
         self.btn_details.clicked.connect(self._open_selected_detail)
-        fl.addWidget(self.btn_details)
+        row2.addWidget(self.btn_details)
 
         self.btn_export = QPushButton("Export CSV")
         self.btn_export.setObjectName("PrimaryButton")
         self.btn_export.clicked.connect(self._on_export_clicked)
-        fl.addWidget(self.btn_export)
+        row2.addWidget(self.btn_export)
 
         self.btn_clear = QPushButton("Clear History")
         self.btn_clear.setObjectName("DangerButton")
         self.btn_clear.clicked.connect(self._on_clear_clicked)
-        fl.addWidget(self.btn_clear)
+        row2.addWidget(self.btn_clear)
+        row2.addStretch()
+
+        fl.addLayout(row1)
+        fl.addLayout(row2)
 
         root.addWidget(filter_card)
 

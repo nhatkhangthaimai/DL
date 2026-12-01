@@ -1,5 +1,6 @@
 # Bỏ qua hoàn toàn dataset gốc
 MSU-MFSD/
+LCC_FASD/
 
 # Bỏ qua các file checkpoint mô hình nặng > 100MB
 *.pth

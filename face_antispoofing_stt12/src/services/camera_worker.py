@@ -6,6 +6,7 @@ Anti-Spoofing inference, and Liveness Authentication from the PySide6 UI thread.
 
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
@@ -323,11 +324,13 @@ class CameraWorker(QThread):
         min_stable_frames: int = 4,
         show_fps: bool = True,
         show_debug_overlay: bool = False,
+        video_path: Optional[str] = None,
         parent=None,
     ):
         super().__init__(parent)
         self.config = config
         self.camera_index = int(camera_index)
+        self.video_path = str(video_path) if video_path else None
         self.req_width = int(width)
         self.req_height = int(height)
         self.min_stable_frames = max(2, int(min_stable_frames))
@@ -382,6 +385,13 @@ class CameraWorker(QThread):
         self._running = False
 
     def _open_capture(self) -> Optional[cv2.VideoCapture]:
+        if self.video_path:
+            cap = cv2.VideoCapture(self.video_path)
+            if not cap.isOpened():
+                cap.release()
+                return None
+            return cap
+
         backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
         cap = cv2.VideoCapture(self.camera_index, backend)
         if not cap.isOpened():
@@ -396,15 +406,22 @@ class CameraWorker(QThread):
 
     def run(self) -> None:
         self._running = True
-        self.camera_status_changed.emit("CONNECTING", f"Opening Camera {self.camera_index}...")
+        video_name = Path(self.video_path).name if self.video_path else None
+        if video_name:
+            self.camera_status_changed.emit("CONNECTING", f"Opening video: {video_name}...")
+        else:
+            self.camera_status_changed.emit("CONNECTING", f"Opening Camera {self.camera_index}...")
 
         cap = self._open_capture()
         if cap is None:
             self._running = False
-            msg = (
-                f"Cannot open Camera {self.camera_index}. "
-                "Verify the webcam is connected and not used by another application."
-            )
+            if self.video_path:
+                msg = f"Cannot open video file: {self.video_path}"
+            else:
+                msg = (
+                    f"Cannot open Camera {self.camera_index}. "
+                    "Verify the webcam is connected and not used by another application."
+                )
             self.camera_status_changed.emit("ERROR", msg)
             self.camera_error.emit(msg)
             return
@@ -422,24 +439,57 @@ class CameraWorker(QThread):
 
         fps_counter = FPSCounter(avg_window=20)
         read_failures = 0
-        self.camera_status_changed.emit(
-            "ACTIVE",
-            f"Camera {self.camera_index} connected ({detector.active_backend.upper()} detector)",
-        )
+        had_frames = False
+        video_interval_s = 0.0
+        if self.video_path:
+            raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+            target_fps = min(60.0, max(15.0, raw_fps if raw_fps > 1.0 else 30.0))
+            video_interval_s = 1.0 / target_fps
+            self.camera_status_changed.emit(
+                "ACTIVE",
+                f"Playing Video: {video_name} ({detector.active_backend.upper()} detector)",
+            )
+        else:
+            self.camera_status_changed.emit(
+                "ACTIVE",
+                f"Camera {self.camera_index} connected ({detector.active_backend.upper()} detector)",
+            )
 
         try:
             while self._running:
+                loop_t0 = time.perf_counter()
                 ret, frame = cap.read()
                 if not ret or frame is None or frame.size == 0:
-                    read_failures += 1
-                    if read_failures >= 25:
-                        err = f"Camera {self.camera_index} disconnected or stopped delivering frames."
+                    if self.video_path and had_frames:
+                        # Loop offline video seamlessly for continuous live evaluation
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        ret, frame = cap.read()
+                        if ret and frame is not None and frame.size > 0:
+                            detector.reset()
+                            with QMutexLocker(self._mutex):
+                                if self._predictor is not None:
+                                    self._predictor.reset()
+                                self._auth_service.reset()
+                        else:
+                            read_failures += 1
+                    else:
+                        read_failures += 1
+
+                if not ret or frame is None or frame.size == 0:
+                    max_failures = 5 if self.video_path else 25
+                    if read_failures >= max_failures:
+                        err = (
+                            f"Video playback ended unexpectedly or failed to read: {video_name}"
+                            if self.video_path
+                            else f"Camera {self.camera_index} disconnected or stopped delivering frames."
+                        )
                         self.camera_status_changed.emit("DISCONNECTED", err)
                         self.camera_error.emit(err)
                         break
                     self.msleep(30)
                     continue
 
+                had_frames = True
                 read_failures = 0
                 current_fps = fps_counter.tick()
 
@@ -473,8 +523,14 @@ class CameraWorker(QThread):
 
                 qimg = bgr_to_qimage(annotated)
                 self.frame_ready.emit(qimg, telemetry)
+                if video_interval_s > 0.0 and self._running:
+                    elapsed = time.perf_counter() - loop_t0
+                    wait_ms = int((video_interval_s - elapsed) * 1000)
+                    if wait_ms > 1:
+                        self.msleep(wait_ms)
         finally:
             cap.release()
             detector.close()
             self._running = False
-            self.camera_status_changed.emit("STOPPED", "Camera stopped and released")
+            stop_msg = "Video playback stopped" if self.video_path else "Camera stopped and released"
+            self.camera_status_changed.emit("STOPPED", stop_msg)

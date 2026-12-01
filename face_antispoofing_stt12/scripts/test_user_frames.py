@@ -47,7 +47,8 @@ for desc, path in test_imgs:
 
     if faces:
         face = faces[0]
-        crop_224, _ = crop_face_with_margin(content, face.bbox)
+        crop_bgr, _ = crop_face_with_margin(content, face.bbox)
+        crop_224 = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
         
         pred_base.reset()
         res_base = pred_base.predict_face(crop_224)
